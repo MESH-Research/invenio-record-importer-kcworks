@@ -218,8 +218,8 @@ class RecordLoader:
 
                 if record_communities:
                     for community_id in record_communities:
-                        app.logger.error(f"Community ID: {community_id}")
-                        app.logger.error(f"Record PID value: {record.pid.pid_value}")
+                        app.logger.debug(f"Community ID: {community_id}")
+                        app.logger.debug(f"Record PID value: {record.pid.pid_value}")
                         search_query = {
                             "query": {
                                 "bool": {
@@ -400,7 +400,7 @@ class RecordLoader:
             submitted={},
         )
 
-        app.logger.error(f"import_data data in loader: {pformat(import_data)}")
+        app.logger.debug(f"import_data data in loader: {pformat(import_data)}")
 
         result.source_id = next(
             (
@@ -491,11 +491,12 @@ class RecordLoader:
                     s for s in (self.sourceid_scheme, self.sourceid_scheme2) if s
                 ],
             )
-            app.logger.error(
+            app.logger.debug(
                 f"result.record_created in loader: {pformat(result.record_created)}"
             )
             validation_errors = (
-                result.record_created["record_data"]
+                result
+                .record_created["record_data"]
                 .get("metadata", {})
                 .get("errors", [])
             )
@@ -504,13 +505,9 @@ class RecordLoader:
                     normalize_validation_errors(validation_errors)
                 )
             elif validation_errors:
-                result.errors.append(
-                    {
-                        "validation_error": normalize_validation_errors(
-                            validation_errors
-                        )
-                    }
-                )
+                result.errors.append({
+                    "validation_error": normalize_validation_errors(validation_errors)
+                })
             result.status = result.record_created["status"]
             if result.record_created["status"] in [
                 "updated_published",
@@ -553,15 +550,13 @@ class RecordLoader:
             ]
             if any(failed_files):
                 app.logger.error(f"failed files: {pformat(result.uploaded_files)}")
-                raise FileUploadError(
-                    {
-                        "file upload failures": {
-                            k: result.uploaded_files[k] for k in failed_files
-                        }
+                raise FileUploadError({
+                    "file upload failures": {
+                        k: result.uploaded_files[k] for k in failed_files
                     }
-                )
+                })
 
-            app.logger.error(
+            app.logger.debug(
                 f"record before publication by community: "
                 f"{pformat(result.record_created['record_data'])}"
             )
@@ -647,9 +642,9 @@ class RecordLoader:
                 )
         except (PublicationValidationError, DraftValidationError) as e:
             app.logger.error(f"PublicationValidationError: {e}")
-            result.errors.append(
-                {"validation_error": normalize_validation_errors(e.message)}
-            )
+            result.errors.append({
+                "validation_error": normalize_validation_errors(e.message)
+            })
             result.status = "error"
 
             # Cleanup only for drafts created in this import. Deleting on
@@ -805,12 +800,10 @@ class RecordLoader:
         failed_list = lists["failed_records"]
         index = result.log_object.get("index", -1)
         failed_obj = result.log_object.copy()
-        failed_obj.update(
-            {
-                "reason": reason,
-                "datestamp": arrow.now().format(),
-            }
-        )
+        failed_obj.update({
+            "reason": reason,
+            "datestamp": arrow.now().format(),
+        })
 
         if index > -1:
             failed_list.append(result)
@@ -1129,15 +1122,13 @@ class RecordLoader:
                 "ValidationErrorWithMessageAsList",
             }
             if e.__class__.__name__ in validation_exception_names:
-                result.errors.append(
-                    {"validation_error": normalize_validation_errors(msg)}
-                )
+                result.errors.append({
+                    "validation_error": normalize_validation_errors(msg)
+                })
             else:
-                result.errors.append(
-                    {
-                        "message": error_reasons[e.__class__.__name__],
-                    }
-                )
+                result.errors.append({
+                    "message": error_reasons[e.__class__.__name__],
+                })
             lists = self._log_failed_record(result=result, lists=lists)
         elif e.__class__.__name__ == "NoUpdates":
             lists["no_updates_records"].append(result.log_object)
@@ -1281,7 +1272,8 @@ class RecordLoader:
             "record_data", {}
         ).get("id")
         result.log_object["doi"] = (
-            result.record_created.get("record_data", {})
+            result.record_created
+            .get("record_data", {})
             .get("pids", {})
             .get("doi", {})
             .get("identifier", "")
@@ -1291,14 +1283,14 @@ class RecordLoader:
     def _roll_back_created_records(self, records: list[LoaderResult]) -> None:
         """Delete successfully created new records and drafts when `all_or_none` aborts.
 
-        This function aims to clean up as much as possible after an `all_or_none` 
-        import fails. For published records, we only delete them if there was no 
-        prior published version. We do not try to revert any changes made 
-        and re-published for records that did complete successfully during this 
-        import. For drafts, we distinguish import-created vs pre-existing drafts. 
-        
-        We distinguish between import-created and pre-existing records/drafts via 
-        **loader status** from `_reconcile_existing_record` (not from the record's 
+        This function aims to clean up as much as possible after an `all_or_none`
+        import fails. For published records, we only delete them if there was no
+        prior published version. We do not try to revert any changes made
+        and re-published for records that did complete successfully during this
+        import. For drafts, we distinguish import-created vs pre-existing drafts.
+
+        We distinguish between import-created and pre-existing records/drafts via
+        **loader status** from `_reconcile_existing_record` (not from the record's
         `is_draft`/`is_published` fields alone):
 
         - `new_record`: this is a batch-created work — delete it (draft or
@@ -1498,9 +1490,7 @@ class RecordLoader:
         # `load()` on `files.entries` (same check as upload vs metadata-only).
         if clean_filenames and not files and not metadata:
             app.logger.info("Sanitizing file names...")
-            FilesHelper.sanitize_filenames(
-                app.config["RECORD_IMPORTER_FILES_LOCATION"]
-            )
+            FilesHelper.sanitize_filenames(app.config["RECORD_IMPORTER_FILES_LOCATION"])
 
         app.logger.info("Starting to load records into Invenio...")
         record_set = self._get_record_set(
@@ -1591,9 +1581,7 @@ class RecordLoader:
                     ):
                         lists = self._log_repaired_record(result, lists)
                 else:
-                    reason = "|".join(
-                        json.dumps(e, default=str) for e in result.errors
-                    )
+                    reason = "|".join(json.dumps(e, default=str) for e in result.errors)
                     lists = self._log_failed_record(result, lists, reason)
                     if flags["all_or_none"]:
                         self._roll_back_created_records(lists["successful_records"])
@@ -1636,7 +1624,8 @@ class RecordLoader:
                 item_index=r.index,
                 record_id=r.record_created.get("record_data", {}).get("id", ""),
                 source_id=r.source_id,
-                record_url=r.record_created.get("record_data", {})
+                record_url=r.record_created
+                .get("record_data", {})
                 .get("links", {})
                 .get("self_html", ""),
                 metadata=r.record_created.get("record_data", {}),
@@ -1651,7 +1640,8 @@ class RecordLoader:
                 item_index=r.index,
                 record_id=r.record_created.get("record_data", {}).get("id", ""),
                 source_id=r.source_id,
-                record_url=r.record_created.get("record_data", {})
+                record_url=r.record_created
+                .get("record_data", {})
                 .get("links", {})
                 .get("self_html", ""),
                 metadata=r.record_created.get("record_data", {}),
