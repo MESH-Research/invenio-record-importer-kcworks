@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.4 (2026-11-30)
+
+- **File handling**: Allow flipping existing metadata-only records to carry
+  files if a reimport of the same import id adds files.
+- **Scaling**: Increase form body payload limits on importer route, allowing for
+  large JSON bodies for big record sets
+- **Chore**: Formatting and log-level cleanup
+- **Tests**:
+  - Update shared fixtures submodule
+  - New tests for increased payload limits and file handling changes
+- **CI**: update workflow action pinned hashes
+
 ## 1.1.3 (2026-11-25)
 
 - Switch import flag defaults:

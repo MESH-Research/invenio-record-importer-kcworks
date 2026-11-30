@@ -478,7 +478,12 @@ class FilesHelper:
             existing_record = {}
         if files is None:
             files = []
-        assert metadata["files"]["enabled"] is True
+        try:
+            assert metadata["files"]["enabled"] is True
+        except AssertionError as err:
+            raise FileUploadError(
+                "metadata.files.enabled was still False at the start of file upload."
+            ) from err
         if isinstance(file_data, list):
             files_to_upload = {f["key"]: f for f in file_data}
         else:
@@ -987,7 +992,11 @@ class FilesHelper:
             # draft publication but we're not publishing a draft here)
             try:
                 check_record = records_service.read(system_identity, id_=draft_id)
-                if check_record.to_dict()["files"]["entries"] == {}:
+                check_record_files = check_record.to_dict()["files"]
+                if (
+                    check_record_files["entries"] == {}
+                    and check_record_files["enabled"] is True
+                ):
                     app.logger.info("    syncing published record files...")
                     check_draft = records_service.read_draft(
                         system_identity, id_=draft_id

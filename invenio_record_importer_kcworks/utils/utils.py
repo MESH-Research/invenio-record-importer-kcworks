@@ -294,6 +294,17 @@ def compare_metadata(A: dict, B: dict) -> dict:
                 people_diff.setdefault("B", []).append(c)
         return people_diff
 
+    if "files" in B.keys():
+        if VERBOSE:
+            app.logger.debug("comparing files")
+            app.logger.debug(A.get("files", {}))
+            app.logger.debug(B["files"])
+        a_enabled = A.get("files", {}).get("enabled")
+        b_enabled = B["files"].get("enabled")
+        if a_enabled != b_enabled:
+            output["A"].setdefault("files", {})["enabled"] = a_enabled
+            output["B"].setdefault("files", {})["enabled"] = b_enabled
+
     if "access" in B.keys():
         if VERBOSE:
             app.logger.debug("comparing access")
