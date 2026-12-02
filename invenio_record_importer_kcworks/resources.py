@@ -25,9 +25,9 @@ from werkzeug.exceptions import (
     NotFound,
     UnprocessableEntity,
 )
-from werkzeug.utils import secure_filename
 
 from .parser import RequestMultipartParser, request_body_parser
+from .services.files import FilesHelper
 from .types import FileData
 
 
@@ -51,22 +51,43 @@ def bool_from_string(value: str) -> bool:
         raise BadRequest(f"Invalid boolean value: {value}")
 
 
-def is_zip_file(file) -> bool:
-    """Check if a file is a zip archive.
+def is_non_record_zip_file(file, metadata) -> bool:
+    """Check if a file is a zip archive not named in a record's file entries.
 
     Args:
         file: A werkzeug FileStorage object.
+        metadata: A list of dictionaries holding all import record metadata.
+
+    Filenames and entry keys are compared after Unicode NFC normalization, so
+    that, for example, an NFD filename from macOS matches an NFC metadata key.
+    A `.zip` extension (in any letter case) is allowed to be absent from the
+    entry key.
 
     Returns:
-        True if the file is a zip archive, False otherwise.
+        True if the file is a zip archive that is not named in any record's
+        file entries (i.e. an upload batch archive), False otherwise.
     """
+    is_non_record_zip = False
     if file.filename and file.filename.lower().endswith(".zip"):
-        return True
-    if file.mimetype and file.mimetype == "application/zip":
-        return True
-    if file.content_type and file.content_type == "application/zip":
-        return True
-    return False
+        is_non_record_zip = True
+    elif file.mimetype and file.mimetype == "application/zip":
+        is_non_record_zip = True
+    elif file.content_type and file.content_type == "application/zip":
+        is_non_record_zip = True
+
+    if is_non_record_zip:
+        filename = FilesHelper.sanitize_filename(file.filename or "")
+        has_zip_ext = filename.lower().endswith(".zip")
+        for rec in metadata:
+            entries = rec.get("files", {}).get("entries", {})
+            if isinstance(entries, list):
+                entries = {e["key"]: e for e in entries if "key" in e}
+            for key in entries:
+                key = FilesHelper.sanitize_filename(key)
+                if filename == key or (has_zip_ext and filename[:-4] == key):
+                    return False
+
+    return is_non_record_zip
 
 
 def extract_zip_files(zip_file) -> list[FileData]:
@@ -141,7 +162,7 @@ def extract_zip_files(zip_file) -> list[FileData]:
                 content_type = mimetype or "application/octet-stream"
 
                 extracted_file = FileData(
-                    filename=secure_filename(display_filename),
+                    filename=FilesHelper.sanitize_filename(display_filename),
                     content_type=content_type,
                     mimetype=content_type,
                     mimetype_params={},
@@ -352,7 +373,7 @@ class RecordImporterResource(Resource):
 
         processed_files = []
         for file in file_data:
-            if is_zip_file(file):
+            if is_non_record_zip_file(file, metadata):
                 app.logger.debug(f"Extracting zip archive: {file.filename}")
                 extracted_files = extract_zip_files(file)
                 processed_files.extend(extracted_files)

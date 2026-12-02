@@ -1518,17 +1518,20 @@ class RecordLoader:
             entries = record_metadata.get("files", {}).get("entries", {})
             entry_keys = set(entries.keys())
             entry_key_values = {entry.get("key", key) for key, entry in entries.items()}
-            all_possible_keys = entry_keys | entry_key_values
+            all_possible_keys = {
+                FilesHelper.sanitize_filename(k) for k in entry_keys | entry_key_values
+            }
             # Build a list of (basename, FileData) for quick lookup; basename from path
             files_by_basename = {}
             for f in files:
-                basename = f.filename.split("/")[-1]
+                basename = FilesHelper.sanitize_filename(f.filename.split("/")[-1])
                 if basename in all_possible_keys:
                     files_by_basename[basename] = f
             current_files = []
             for key in entries:
                 file_key = entries[key].get("key", key)
                 basename = file_key.split("/")[-1] if "/" in file_key else file_key
+                basename = FilesHelper.sanitize_filename(basename)
                 if basename in files_by_basename:
                     current_files.append(files_by_basename[basename])
 

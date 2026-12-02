@@ -1,6 +1,6 @@
 # INVENIO RECORD IMPORTER for Knowledge Commons Works
 
-Version 1.1.4
+Version 1.1.5
 
 _ALPHA QUALITY SOFTWARE - USE AT OWN RISK_
 

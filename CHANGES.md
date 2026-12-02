@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.5 (2026-12-02)
+
+- **Zip file handling**: Distinguish properly betwen ZIP files that accompany
+  individual records and ZIP files carrying files for a record batch. When the
+  API view receives a zip file with a request, check to see whether its name
+  matches any of the filenames declared for record files in the accompanying
+  metadata.
+- **File name sanitization**: Harmonize file name handling by using the same
+  sanitization function when the files are being renamed for upload and whenever
+  filenames and metadata file entry keys are being compared.
+
 ## 1.1.4 (2026-11-30)
 
 - **File handling**: Allow flipping existing metadata-only records to carry

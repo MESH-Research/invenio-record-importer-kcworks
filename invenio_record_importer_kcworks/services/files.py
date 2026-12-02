@@ -137,6 +137,10 @@ class FilesHelper:
             >>> sanitize_filename('file\nname.pdf')
             'filename.pdf'
         """
+        # Normalize to NFC first, so that decomposed (NFD) names keep their
+        # accents and match precomposed (NFC) names in comparisons
+        filename = unicodedata.normalize("NFC", filename)
+
         # Remove control characters
         filename = re.sub(r"[\x00-\x1f\x7f]", "", filename)
 
@@ -146,19 +150,25 @@ class FilesHelper:
             "\n": "",  # Remove newlines
             "\r": "",  # Remove carriage returns
             '"': "",  # Remove straight double quotes (injection risk)
-            "\\": "",  # Remove backslashes (injection risk)
-            "/": "",  # Remove forward slashes (path traversal risk)
-            "\u201c": '"',  # Left double quotation mark (U+201C)
-            "\u201d": '"',  # Right double quotation mark (U+201D)
-            "\u2018": "'",  # Left single quotation mark (U+2018)
-            "\u2019": "'",  # Right single quotation mark (U+2019)
+            "\\": "_",  # Replace backslashes (injection risk)
+            "/": "_",  # Replace forward slashes (path traversal risk)
+            ":": "_",  # Replace colons (URL and file system risk)
+            ";": "_",  # Replace semicolons (URL risk)
+            ",": "_",  # Replace commas (URL risk)
+            "#": "_",  # Replace hashes (URL fragment risk)
+            "?": "_",  # Replace question marks (URL query risk)
+            "%": "_",  # Replace percent signs (URL escape risk)
+            "\u201c": "",  # Remove left double quotation mark (U+201C)
+            "\u201d": "",  # Remove right double quotation mark (U+201D)
+            "\u2018": "",  # Remove left single quotation mark (U+2018)
+            "\u2019": "",  # Remove right single quotation mark (U+2019)
             "–": "-",  # En dash (U+2013)
             "—": "-",  # Em dash (U+2014)
             "…": "...",  # Horizontal ellipsis (U+2026)
-            "«": '"',  # Left-pointing double angle quotation mark (U+00AB)
-            "»": '"',  # Right-pointing double angle quotation mark (U+00AE)
-            "‹": "'",  # Single left-pointing angle quotation mark (U+2039)
-            "›": "'",  # Single right-pointing angle quotation mark (U+203A)
+            "«": "",  # Remove left-pointing double angle quotation mark (U+00AB)
+            "»": "",  # Remove right-pointing double angle quotation mark (U+00BB)
+            "‹": "",  # Remove single left-pointing angle quotation mark (U+2039)
+            "›": "",  # Remove single right-pointing angle quotation mark (U+203A)
         }
         for old_char, new_char in problematic_punctuation.items():
             filename = filename.replace(old_char, new_char)
@@ -742,9 +752,12 @@ class FilesHelper:
                     # Use the 'key' field from the entry if available,
                     # otherwise use the dict key.
                     # The 'key' field contains the full filename with extension
-                    file_key = val.get("key", key)
+                    file_key = FilesHelper.sanitize_filename(val.get("key", key))
                     file_item = [
-                        f for f in files if f.filename.split("/")[-1] == file_key
+                        f
+                        for f in files
+                        if FilesHelper.sanitize_filename(f.filename.split("/")[-1])
+                        == file_key
                     ][0]
                     binary_file_data = file_item.stream
                 except IndexError:
