@@ -246,10 +246,11 @@ class LoaderFilesTest(LoaderTest):
                     file_response1.data
                 )
                 assert file_response1.headers["Content-MD5"] == file_md5(file_bytes)
-                assert "sample.pdf" in file_response1.headers["Content-Disposition"]
-                assert (
-                    file_response1.content_type == "application/octet-stream"
-                )  # FIXME: why not application/pdf?
+                # KCWorks adds `application/pdf` to the files-rest inline
+                # whitelist (`allow_inline_pdf_mimetype`), so PDFs are served
+                # inline with their real mimetype.
+                assert "inline" in file_response1.headers["Content-Disposition"]
+                assert file_response1.content_type == "application/pdf"
                 assert file_response1.content_length == 13264
                 assert sys.getsizeof(file_response1.data) == sys.getsizeof(file_bytes)
                 # assert file_response1.data == file1.read()

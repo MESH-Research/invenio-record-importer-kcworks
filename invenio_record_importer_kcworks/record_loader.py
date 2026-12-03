@@ -15,7 +15,7 @@ import os
 from pathlib import Path
 from pprint import pformat
 from traceback import format_exc, print_exc
-from typing import TypedDict
+from typing import Any, TypedDict
 from uuid import UUID
 
 import arrow
@@ -31,6 +31,7 @@ from invenio_records_resources.services.uow import (
     UnitOfWork,
     unit_of_work,
 )
+from marshmallow import ValidationError
 from sqlalchemy.exc import NoResultFound
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -85,6 +86,31 @@ def _strip_exported_parent_id_if_absent(parent: dict) -> None:
         return
     if db.session.get(RDMParentMetadata, uid) is None:
         parent.pop("id", None)
+
+
+def _with_default_access_protection(access: dict) -> dict:
+    """Fill in `record` and `files` missing from a partial `access` block.
+
+    RDM rejects an `access` block that lacks either key (for example one
+    carrying only an `embargo`), while an absent block defaults to public.
+    `record` defaults to `public`. `files` defaults to `restricted` while an
+    embargo is active, so the embargo withholds them, and to `public`
+    otherwise.
+
+    Args:
+        access: The `access` block from the import payload.
+
+    Returns:
+        A copy of `access` with `record` and `files` set, or `access`
+        unchanged if it is empty.
+    """
+    if not access:
+        return access
+    filled = copy.deepcopy(access)
+    filled.setdefault("record", "public")
+    embargo_active = bool((filled.get("embargo") or {}).get("active"))
+    filled.setdefault("files", "restricted" if embargo_active else "public")
+    return filled
 
 
 class RecordListsDict(TypedDict):
@@ -162,6 +188,112 @@ class RecordLoader:
             raise ValueError("community_id is required")
         self.views_field = views_field
         self.downloads_field = downloads_field
+
+    def _prepare_incoming_metadata(
+        self, import_data: dict[str, Any], result: LoaderResult
+    ) -> LoaderResult:
+        """Build the initial metadata to be submitted for an import.
+
+        Modifies the incoming metadata by:
+        - temporarily removing and separating out "files"
+        - collecting an override timestamp if present
+        - removing any parent absent from the target system
+        - removing the access.owned_by field since we'll re-assign ownership later
+          and this is a dump-only field. We also accept a shape that
+          invenio-rdm-records does not support multiple owners, so we will later
+          transform some owners into access grants.
+        - filling default values if missing for:
+            - access.record
+            - access.files
+
+        The prepared data is carried by the returned `result` object:
+        - files to be submitted: `result.submitted["files"]`
+        - record metadata: `result.submitted["data"]`
+        - record owners: `result.submitted["owners"]`
+        - created timestamp to override current datetime:
+            `result.submitted["created_timestamp_override"]`
+
+        Args:
+            import_data: The raw incoming metadata for the record import.
+            result: The `LoaderResult` for this record, updated in place.
+
+        Returns:
+            LoaderResult: the mutated `result` data object.
+        """
+        result.submitted["files"] = copy.deepcopy(import_data["files"])
+
+        created_timestamp_override = import_data.get("created", None)
+        # Exported/API payloads often include parent.id (internal UUID). If that
+        # parent row is not in this DB, passing it into records_service.create
+        # causes an FK violation on rdm_parents_metadata; strip only then.
+        parent_src = import_data.get("parent", {})
+        if parent_src:
+            parent_for_submit = copy.deepcopy(parent_src)
+            _strip_exported_parent_id_if_absent(parent_for_submit)
+        else:
+            parent_for_submit = {}
+        submitted_data = {
+            "access": _with_default_access_protection(import_data.get("access", {})),
+            "custom_fields": import_data.get("custom_fields", {}),
+            "metadata": import_data["metadata"],
+            "pids": import_data.get("pids", {}),
+            "parent": parent_for_submit,
+        }
+        result.submitted["data"] = submitted_data
+        result.submitted["created_timestamp_override"] = created_timestamp_override
+
+        # Remove the owned_by field from the access dictionary because we
+        # will be adding it back in later
+        result.submitted["owners"] = copy.deepcopy(
+            submitted_data["parent"].get("access", {}).get("owned_by", [])
+        )
+        if isinstance(result.submitted["owners"], dict):
+            result.submitted["owners"] = [result.submitted["owners"]]
+        if "access" in result.submitted["data"]["parent"].keys():
+            result.submitted["data"]["parent"]["access"] = {
+                k: v
+                for k, v in result.submitted["data"]["parent"]["access"].items()
+                if k != "owned_by"
+            }
+
+        # Keep file data separate from other metadata, but enable files if
+        # there are files in the metadata
+        if len(result.submitted["files"].get("entries", [])) > 0:
+            result.submitted["data"]["files"] = {"enabled": True}
+        else:
+            result.submitted["data"]["files"] = {"enabled": False}
+
+        return result
+
+    def _apply_overrides_to_incoming_metadata(
+        self, import_data: dict[str, Any], overrides: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Apply any available metadata overrides to the incoming metadata.
+
+        Args:
+            import_data (dict[str, Any]): initial raw metadata dictionary for the
+                record import.
+            overrides (dict[str, Any]): dictionary of overrides to be
+                applied (may be empty).
+
+        Returns:
+            dict[str, Any]: overridden metadata for import
+
+        Raises:
+            ValueError: Raised when the operation fails.
+        """
+        if not overrides:
+            return import_data
+
+        for key, val in overrides.items():
+            updated_data = replace_value_in_nested_dict(import_data, key, val)
+            if isinstance(updated_data, dict):
+                import_data = updated_data
+            else:
+                raise ValueError(
+                    f"failed to update metadata key {key} with value {val}"
+                )
+        return import_data
 
     @unit_of_work()
     def _override_created_timestamp(
@@ -375,7 +507,6 @@ class RecordLoader:
         Raises:
             DraftValidationError: Raised when the operation fails.
             FileUploadError: Raised when the operation fails.
-            ValueError: Raised when the operation fails.
         """
         if overrides is None:
             overrides = {}
@@ -410,60 +541,9 @@ class RecordLoader:
             ),
             "",
         )
-        for key, val in overrides.items():
-            updated_data = replace_value_in_nested_dict(import_data, key, val)
-            if isinstance(updated_data, dict):
-                import_data = updated_data
-            else:
-                raise ValueError(
-                    f"failed to update metadata key {key} with value {val}"
-                )
 
-        # Build the initial metadata to be submitted
-        result.submitted["files"] = copy.deepcopy(import_data["files"])
-
-        created_timestamp_override = import_data.get("created", None)
-        # Exported/API payloads often include parent.id (internal UUID). If that
-        # parent row is not in this DB, passing it into records_service.create
-        # causes an FK violation on rdm_parents_metadata; strip only then.
-        parent_src = import_data.get("parent", {})
-        if parent_src:
-            parent_for_submit = copy.deepcopy(parent_src)
-            _strip_exported_parent_id_if_absent(parent_for_submit)
-        else:
-            parent_for_submit = {}
-        submitted_data = {
-            "access": import_data.get("access", {}),
-            "custom_fields": import_data.get("custom_fields", {}),
-            "metadata": import_data["metadata"],
-            "pids": import_data.get("pids", {}),
-            "parent": parent_for_submit,
-        }
-        result.submitted["data"] = submitted_data
-
-        # Remove the owned_by field from the access dictionary because we
-        # will be adding it back in later
-        result.submitted["owners"] = copy.deepcopy(
-            submitted_data["parent"].get("access", {}).get("owned_by", [])
-        )
-        if isinstance(result.submitted["owners"], dict):
-            result.submitted["owners"] = [result.submitted["owners"]]
-        if "access" in result.submitted["data"]["parent"].keys():
-            result.submitted["data"]["parent"]["access"] = {
-                k: v
-                for k, v in result.submitted["data"]["parent"]["access"].items()
-                if k != "owned_by"
-            }
-        # else:
-        #     result.submitted["data"]["access"] = {"record": "public",
-        # "files": "public"}
-
-        # Keep file data separate from other metadata, but enable files if
-        # there are files in the metadata
-        if len(result.submitted["files"].get("entries", [])) > 0:
-            result.submitted["data"]["files"] = {"enabled": True}
-        else:
-            result.submitted["data"]["files"] = {"enabled": False}
+        import_data = self._apply_overrides_to_incoming_metadata(import_data, overrides)
+        result = self._prepare_incoming_metadata(import_data, result)
 
         try:
             # Create/find the necessary primary community
@@ -482,11 +562,11 @@ class RecordLoader:
             # This tries to recover (or if necessary, delete) existing draft or
             # published records *unless* the no_updates flag is set
             app.logger.info("    finding or creating draft metadata record...")
-            app.logger.debug(f"    submitted_data: {pformat(submitted_data)}")
+            app.logger.debug(f"    submitted_data: {pformat(result.submitted['data'])}")
             result.record_created = RecordsHelper().create_invenio_record(
-                submitted_data,
+                result.submitted["data"],
                 no_updates,
-                created_timestamp_override,
+                result.submitted["created_timestamp_override"],
                 source_id_schemes=[
                     s for s in (self.sourceid_scheme, self.sourceid_scheme2) if s
                 ],
@@ -576,10 +656,14 @@ class RecordLoader:
             # - if the metadata and/or files were changed, a new draft of the
             #   record should already exist and we publish that
             if result.community_review_result["status"] == "already_published":
-                # Check if any files were uploaded (not all skipped)
-                if any(
+                files_uploaded = any(
                     f.get("status") != "skipped" for f in result.uploaded_files.values()
-                ):
+                )
+                metadata_updated = result.status in [
+                    "updated_published",
+                    "updated_draft",
+                ]
+                if files_uploaded or metadata_updated:
                     app.logger.info("    publishing new draft record version...")
                     try:
                         check_rec = records_service.read_draft(
@@ -594,7 +678,9 @@ class RecordLoader:
                     publish = records_service.publish(system_identity, id_=draft_id)
                     assert publish.data["status"] == "published"
 
-            self._override_created_timestamp(draft_id, created_timestamp_override)
+            self._override_created_timestamp(
+                draft_id, result.submitted["created_timestamp_override"]
+            )
 
             # Assign ownership of the record
             result.assigned_owners = RecordsHelper.assign_record_ownership(
@@ -640,10 +726,17 @@ class RecordLoader:
                     eager=True,
                     verbose=True,
                 )
-        except (PublicationValidationError, DraftValidationError) as e:
-            app.logger.error(f"PublicationValidationError: {e}")
+        except (
+            PublicationValidationError,
+            DraftValidationError,
+            ValidationError,
+        ) as e:
+            app.logger.error(f"{e.__class__.__name__}: {e}")
+            messages = (
+                e.normalized_messages() if isinstance(e, ValidationError) else e.message
+            )
             result.errors.append({
-                "validation_error": normalize_validation_errors(e.message)
+                "validation_error": normalize_validation_errors(messages)
             })
             result.status = "error"
 
@@ -1536,9 +1629,13 @@ class RecordLoader:
                     current_files.append(files_by_basename[basename])
 
             try:
+                # Carries the log object so a failure raised out of `load()`
+                # is still recorded by `_log_failed_record`.
                 result = LoaderResult(
-                    index=current_record_index
-                )  # initialize empty result object
+                    index=current_record_index,
+                    source_id=str(rec_log_object.get("source_id", "")),
+                    log_object=rec_log_object,
+                )
                 if skip:
                     lists["skipped_records"].append(rec_log_object)
                     raise SkipRecord("Record marked for skipping in override file")
@@ -1649,7 +1746,7 @@ class RecordLoader:
                 .get("self_html", ""),
                 metadata=r.record_created.get("record_data", {}),
                 files=r.uploaded_files,
-                collection_id=r.primary_community["id"],
+                collection_id=r.primary_community.get("id", ""),
                 errors=r.errors,
             ).model_dump()
             for r in lists["failed_records"]
