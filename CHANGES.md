@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.1.6 (2026-12-03)
+
+- **Embargoed record handling**: Fix loader handling of access validation
+  issues. Embargoed records without any access.record value were being silently
+  skipped. This is solved by fixing two issues:
+  1. Ensuring that validation errors from the access object validation (which
+     happens separately from the main metadata validation) are picked up in the
+     result object as a ValidationError; and
+  2. Ensuring that records without an access.status value are assigned a default
+     so that they can pass access validation. (Especially if the provider of the
+     metadata assumes that `embargoed` renders the `record` access value
+     unnecessary.)
+- **Record loader**: Along with these fixes come some organizational refactors
+  to improve code clarity and maintainability.
+- **Testing**: This version also includes a small update to CI testing
+  configuration to mimic mimetype overrides added to KCWorks.
+
 ## 1.1.5 (2026-12-02)
 
 - **Zip file handling**: Distinguish properly betwen ZIP files that accompany
