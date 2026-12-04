@@ -145,7 +145,7 @@ class RecordLoader:
             ValueError: Raised when the operation fails.
         """
         if sourceid_schemes is None:
-            sourceid_schemes = ["import-recid", "neh-recid"]
+            sourceid_schemes = ["import-recid"]
         self.user_id = user_id
         self.community_id = community_id
         self.import_identifier = community_id or user_id

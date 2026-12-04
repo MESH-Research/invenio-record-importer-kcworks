@@ -275,9 +275,9 @@ def test_source_ids_from_metadata_and_record_has_identifier():
         }
     }
     assert RecordsHelper._source_ids_from_metadata(
-        metadata, ["import-recid", "neh-recid"]
+        metadata, ["import-recid"]
     ) == [("import-recid", "src-1")]
-    assert RecordsHelper._source_ids_from_metadata(metadata, ["neh-recid"]) == []
+    assert RecordsHelper._source_ids_from_metadata(metadata, ["unknown"]) == []
     assert RecordsHelper._record_has_identifier(metadata, "import-recid", "src-1")
     assert not RecordsHelper._record_has_identifier(metadata, "import-recid", "other")
 
