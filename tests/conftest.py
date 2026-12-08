@@ -21,13 +21,15 @@ from invenio_files_rest.helpers import MIMETYPE_WHITELIST
 
 from tests.fixtures.app import RunningApp  # noqa: F401 — re-export for tests
 
-# KCWorks serves PDFs inline with their real mimetype by adding
-# `application/pdf` to the files-rest inline whitelist at app init
-# (`kcworks.services.files.transfer.allow_inline_pdf_mimetype`). That module
-# is not available in a standalone clone of this package, so apply the same
-# patch here to keep download-header assertions identical in both runs.
-# Idempotent: it is a set add.
-MIMETYPE_WHITELIST.add("application/pdf")
+# KCWorks serves PDFs and preview video inline with their real mimetypes by
+# adding them to the files-rest inline whitelist at app init
+# (`kcworks.services.files.transfer.allow_inline_preview_mimetypes`). That
+# module is not available in a standalone clone of this package, so apply the
+# same patch here to keep download-header assertions identical in both runs.
+# Idempotent: set adds.
+MIMETYPE_WHITELIST.update(
+    ("application/pdf", "video/mp4", "video/webm")
+)
 
 pytest_plugins = (
     "celery.contrib.pytest",
