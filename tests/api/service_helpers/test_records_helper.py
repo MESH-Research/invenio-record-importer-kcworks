@@ -23,6 +23,11 @@ from invenio_record_importer_kcworks.errors import (
 from invenio_record_importer_kcworks.services.records import RecordsHelper
 from invenio_record_importer_kcworks.utils import generate_random_string
 from tests.fixtures.records import TestRecordMetadata
+from tests.fixtures.sample_records.sample_import_records import (
+    assert_maximal_allowlist_fields_applied,
+    maximal_allowlist_update_payload,
+    minimal_import_recid_payload,
+)
 from tests.helpers.sample_records import (
     rec583,
     rec11451,
@@ -186,40 +191,6 @@ def test_create_invenio_record(
     assert confirm_deleted["hits"]["total"] == 0
 
 
-def _minimal_import_recid_payload(import_recid: str, title: str = "Import recid test"):
-    """Build a minimal draft payload with import-recid and no DOI.
-
-    Returns:
-        dict: Record metadata payload suitable for ``create_invenio_record``.
-    """
-    return {
-        "access": {"record": "public", "files": "public"},
-        "custom_fields": {},
-        "pids": {},
-        "files": {"enabled": False},
-        "metadata": {
-            "creators": [
-                {
-                    "person_or_org": {
-                        "family_name": "Doe",
-                        "given_name": "Jane",
-                        "type": "personal",
-                        "name": "Doe, Jane",
-                    },
-                    "role": {"id": "author"},
-                }
-            ],
-            "publication_date": "2024-01-01",
-            "publisher": "MESH Research",
-            "resource_type": {"id": "image-photograph"},
-            "title": title,
-            "identifiers": [
-                {"scheme": "import-recid", "identifier": import_recid},
-            ],
-        },
-    }
-
-
 def test_find_existing_by_doi_treats_blank_as_absent():
     """Blank or malformed DOI values skip OpenSearch and return None."""
     helper = RecordsHelper()
@@ -249,7 +220,7 @@ def test_create_invenio_record_strips_empty_doi(
         "invenio_records_resources.services.uow.UnitOfWork", nested_unit_of_work
     )
     import_recid = f"empty-doi-{generate_random_string(8)}"
-    payload = _minimal_import_recid_payload(import_recid, title="Empty DOI import")
+    payload = minimal_import_recid_payload(import_recid, title="Empty DOI import")
     payload["pids"] = {
         "doi": {
             "identifier": "",
@@ -300,7 +271,7 @@ def test_create_invenio_record_reuses_existing_by_import_recid(
         "invenio_records_resources.services.uow.UnitOfWork", nested_unit_of_work
     )
     import_recid = f"test-import-{generate_random_string(8)}"
-    payload = _minimal_import_recid_payload(import_recid)
+    payload = minimal_import_recid_payload(import_recid)
     helper = RecordsHelper()
 
     first = helper.create_invenio_record(payload, no_updates=True)
@@ -335,7 +306,7 @@ def test_create_invenio_record_no_updates_raises_on_import_recid_change(
         "invenio_records_resources.services.uow.UnitOfWork", nested_unit_of_work
     )
     import_recid = f"test-import-{generate_random_string(8)}"
-    payload = _minimal_import_recid_payload(import_recid, title="Original title")
+    payload = minimal_import_recid_payload(import_recid, title="Original title")
     helper = RecordsHelper()
 
     first = helper.create_invenio_record(payload, no_updates=True)
@@ -353,6 +324,117 @@ def test_create_invenio_record_no_updates_raises_on_import_recid_change(
     assert updated["status"] in ("updated_draft", "unchanged_existing_draft")
     assert updated["record_data"]["id"] == first_id
     assert updated["record_data"]["metadata"]["title"] == "Updated title"
+
+    helper.delete_invenio_record(first_id)
+
+
+def test_reimport_applies_fields_absent_at_create(
+    app,
+    db,
+    nested_unit_of_work,
+    monkeypatch,
+    create_records_custom_fields,
+    create_communities_custom_fields,
+    location,
+    admin,
+    search_clear,
+    resource_type_v,
+    creators_role_v,
+):
+    """Fields first sent on update (not present at create) are applied.
+
+    Regression for compare_metadata allow-list gaps: copyright, locations,
+    sizes, and meeting:meeting.place were previously invisible to the update
+    diff and silently dropped.
+    """
+    monkeypatch.setattr(
+        "invenio_records_resources.services.uow.UnitOfWork", nested_unit_of_work
+    )
+    import_recid = f"test-import-{generate_random_string(8)}"
+    payload = minimal_import_recid_payload(import_recid, title="Allow-list regression")
+    helper = RecordsHelper()
+
+    first = helper.create_invenio_record(payload, no_updates=True)
+    first_id = first["record_data"]["id"]
+    assert "copyright" not in first["record_data"]["metadata"]
+    assert "meeting:meeting" not in first["record_data"].get("custom_fields", {})
+
+    RDMDraft.index.refresh()
+    current_search_client.indices.refresh(index="*rdm*")
+
+    changed = deepcopy(payload)
+    changed["metadata"]["copyright"] = "© 2023 Bucknell Center."
+    changed["metadata"]["locations"] = {
+        "features": [{"place": "Lewisburg, Pennsylvania"}]
+    }
+    changed["metadata"]["sizes"] = ["11 x 17 in."]
+    changed["custom_fields"]["meeting:meeting"] = {"place": "Lewisburg, PA"}
+
+    updated = helper.create_invenio_record(changed, no_updates=False)
+    assert updated["status"] == "updated_draft"
+    assert updated["record_data"]["id"] == first_id
+    meta = updated["record_data"]["metadata"]
+    assert meta["copyright"] == "© 2023 Bucknell Center."
+    assert meta["locations"]["features"][0]["place"] == "Lewisburg, Pennsylvania"
+    assert meta["sizes"] == ["11 x 17 in."]
+    assert updated["record_data"]["custom_fields"]["meeting:meeting"]["place"] == (
+        "Lewisburg, PA"
+    )
+
+    helper.delete_invenio_record(first_id)
+
+
+def test_reimport_updates_published_record_with_maximal_allowlist_fields(
+    app,
+    db,
+    nested_unit_of_work,
+    monkeypatch,
+    create_records_custom_fields,
+    create_communities_custom_fields,
+    location,
+    admin,
+    search_clear,
+    resource_type_v,
+    creators_role_v,
+    affiliations_v,
+    language_v,
+    title_type_v,
+    description_type_v,
+    relation_type_v,
+    funders_v,
+    awards_v,
+    codemeta_development_status_v,
+    codemeta_programming_languages_v,
+):
+    """Publish a minimal record, then reimport a maximal allow-list payload.
+
+    Covers create → publish → reimport for the fields that were previously
+    dropped by the compare_metadata allow-list (plus related subkeys).
+    """
+    monkeypatch.setattr(
+        "invenio_records_resources.services.uow.UnitOfWork", nested_unit_of_work
+    )
+    import_recid = f"maximal-{generate_random_string(8)}"
+    helper = RecordsHelper()
+
+    first = helper.create_invenio_record(
+        minimal_import_recid_payload(import_recid, title="Maximal allow-list base"),
+        no_updates=True,
+    )
+    first_id = first["record_data"]["id"]
+    published = records_service.publish(system_identity, id_=first_id)
+    assert published.id == first_id
+
+    RDMDraft.index.refresh()
+    current_search_client.indices.refresh(index="*rdm*")
+
+    updated = helper.create_invenio_record(
+        maximal_allowlist_update_payload(import_recid),
+        no_updates=False,
+    )
+    assert updated["status"] == "updated_published"
+    assert updated["record_data"]["id"] == first_id
+    assert_maximal_allowlist_fields_applied(updated["record_data"])
 
     helper.delete_invenio_record(first_id)
 
@@ -414,7 +496,7 @@ def test_create_invenio_record_errors_on_deleted_doi_match(
     )
     doi = f"10.1234/deleted-{generate_random_string(8)}"
     import_recid = f"deleted-doi-{generate_random_string(8)}"
-    payload = _minimal_import_recid_payload(import_recid, title="Deleted DOI match")
+    payload = minimal_import_recid_payload(import_recid, title="Deleted DOI match")
     payload["pids"] = {
         "doi": {
             "identifier": doi,
@@ -458,7 +540,7 @@ def test_create_invenio_record_errors_on_deleted_import_recid_match(
         "invenio_records_resources.services.uow.UnitOfWork", nested_unit_of_work
     )
     import_recid = f"deleted-import-{generate_random_string(8)}"
-    payload = _minimal_import_recid_payload(
+    payload = minimal_import_recid_payload(
         import_recid, title="Deleted import-recid match"
     )
     helper = RecordsHelper()

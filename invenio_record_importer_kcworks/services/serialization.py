@@ -14,6 +14,8 @@ from pathlib import Path
 import jsonlines
 from flask import current_app as app
 
+from invenio_record_importer_kcworks.utils.utils import get_by_dot_string
+
 
 class SerializationService:
     """Serialization service."""
@@ -40,17 +42,6 @@ class SerializationService:
         "doi": "deposit_doi",
         "hclegacy-pid": "id",
     }
-
-    @staticmethod
-    def _get_by_dot_string(obj, dot_string):
-        """Get value from object by dot string.
-
-        Returns:
-            Description of the return value.
-        """
-        for key in dot_string.split("."):
-            obj = obj.get(key)
-        return obj
 
     @classmethod
     def read_serialized(
@@ -89,7 +80,7 @@ class SerializationService:
                             record_val = [
                                 r
                                 for r in iterlist
-                                if cls._get_by_dot_string(r, id_fetch_path) == i
+                                if get_by_dot_string(r, id_fetch_path) == i
                             ][0]
                         else:
                             # id_fetch_path is a callable when not a string
@@ -98,7 +89,7 @@ class SerializationService:
                                 0
                             ]
                         if field_path:
-                            record_val = cls._get_by_dot_string(record_val, field_path)
+                            record_val = get_by_dot_string(record_val, field_path)
                         serialized_recs.append(
                             {
                                 "id": i,
@@ -109,7 +100,7 @@ class SerializationService:
                     for n in indices:
                         record_val = iterlist[int(n)]
                         if field_path:
-                            record_val = cls._get_by_dot_string(record_val, field_path)
+                            record_val = get_by_dot_string(record_val, field_path)
                         serialized_recs.append({"id": n, "record": record_val})
         except IndexError as e:
             raise e
@@ -178,14 +169,14 @@ class SerializationService:
                         record_val = [
                             d
                             for d in data
-                            if i in cls._get_by_dot_string(d, id_fetch_path)
+                            if i in get_by_dot_string(d, id_fetch_path)
                         ][0]
                     else:
                         # id_fetch_path is a callable when not a string
                         assert callable(id_fetch_path)
                         record_val = [d for d in data if id_fetch_path(d) == i][0]
                     if field_path:
-                        record_val = cls._get_by_dot_string(record_val, field_path)
+                        record_val = get_by_dot_string(record_val, field_path)
                     raw_records.append(
                         {
                             "id": i,
@@ -196,7 +187,7 @@ class SerializationService:
                 for n in indices:
                     record_val = data[int(n)]
                     if field_path:
-                        record_val = cls._get_by_dot_string(record_val, field_path)
+                        record_val = get_by_dot_string(record_val, field_path)
                     raw_records.append({"id": n, "record": record_val})
 
         return raw_records

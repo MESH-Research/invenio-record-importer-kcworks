@@ -4,7 +4,7 @@ requires = ["babel>2.8", "setuptools>=83", "wheel"]
 
 [project]
 name = "invenio-record-importer-kcworks"
-version = "1.1.6"
+version = "1.1.7"
 description = "Bulk import records into a InvenioRDM instance configured for Knowledge Commons Works"
 readme = "README.md"
 keywords = [
@@ -124,8 +124,10 @@ lint.per-file-ignores."invenio_record_importer_kcworks/utils/seasonwords.py" = [
   "F601",
 ]
 lint.isort.known-first-party = [
-  "invenio_stats_dashboard",
   "invenio_group_collections_kcworks",
+  "invenio_record_importer_kcworks",
+  "invenio_remote_user_data_kcworks",
+  "invenio_stats_dashboard",
   "tests",
 ]
 lint.pydocstyle.convention = "google"
@@ -239,7 +241,7 @@ ini_options.testpaths = ["tests", "invenio_record_importer_kcworks"]
 run.omit = []
 
 [tool.bumpversion]
-current_version = "1.1.6"
+current_version = "1.1.7"
 parse = "(?P<major>\\d+)\\.(?P<minor>\\d+)\\.(?P<patch>\\d+)"
 serialize = ["{major}.{minor}.{patch}"]
 search = "{current_version}"

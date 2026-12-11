@@ -21,6 +21,67 @@ from invenio_search.proxies import current_search_client
 from isbnlib import clean, is_isbn10, is_isbn13
 
 
+def get_by_dot_string(obj: Any, dot_string: str) -> Any:
+    """Get a value from a nested dict by a dotted path (e.g. `type.id`).
+
+    Returns:
+        The value at the path, or `None` if any segment is missing.
+    """
+    for key in dot_string.split("."):
+        if not isinstance(obj, dict):
+            return None
+        obj = obj.get(key)
+    return obj
+
+
+def deep_compare(a: Any, b: Any) -> bool:
+    """Recursively compare values, with i18n maps reduced to `en` when present.
+
+    Returns:
+        True when `a` and `b` are considered equal for metadata comparison.
+    """
+    if type(a) in [str, int, float, bool]:
+        return a == b
+    if a is None:
+        return a is b
+    if type(a) is list:
+        if type(b) is not list or len(a) != len(b):
+            return False
+        return all(deep_compare(a[i], b[i]) for i in range(len(a)))
+    if type(a) is dict:
+        # If either side looks like an i18n title map, only compare `en`.
+        # Invenio often adds other locales (e.g. `de`) on the stored
+        # record; callers may pass (incoming, existing) or the reverse,
+        # so both sides must be normalized.
+        if isinstance(b, dict) and ("en" in a or "en" in b):
+            if "en" in a:
+                a = {"en": a["en"]}
+            if "en" in b:
+                b = {"en": b["en"]}
+        if set(a.keys()) != set(b.keys()):
+            return False
+        return all(deep_compare(a[k], b[k]) for k in a.keys())
+    return a == b
+
+
+def normalized_equal(a: Any, b: Any) -> bool:
+    """Compare values after `_normalize_punctuation`.
+
+    Returns:
+        True when the normalized values are equal via `deep_compare`.
+    """
+    return deep_compare(_normalize_punctuation(a), _normalize_punctuation(b))
+
+
+def normalized_path_value(obj: Any, path: str) -> Any:
+    """Read a dotted path and apply `_normalize_punctuation`.
+
+    Returns:
+        The normalized value at `path`, or a normalized `None` when missing.
+    """
+    return _normalize_punctuation(get_by_dot_string(obj, path))
+
+
 class IndexHelper:
     """A helper class for working with OpenSearch domains."""
 
@@ -192,30 +253,24 @@ def compare_metadata(A: dict, B: dict) -> dict:
     VERBOSE = False
     output: dict[str, dict] = {"A": {}, "B": {}}
 
-    def deep_compare(a, b):
-        if type(a) in [str, int, float, bool]:
-            return a == b
-        elif a is None:
-            return a is b
-        elif type(a) is list:
-            return all(deep_compare(a[i], b[i]) for i in range(len(a)))
-        elif type(a) is dict:
-            # If either side looks like an i18n title map, only compare `en`.
-            # Invenio often adds other locales (e.g. `de`) on the stored
-            # record; callers may pass (incoming, existing) or the reverse,
-            # so both sides must be normalized.
-            if isinstance(b, dict) and ("en" in a or "en" in b):
-                if "en" in a:
-                    a = {"en": a["en"]}
-                if "en" in b:
-                    b = {"en": b["en"]}
-            # Check if both dictionaries have the same keys
-            if set(a.keys()) != set(b.keys()):
-                return False
-            return all(deep_compare(a[k], b[k]) for k in a.keys())
+    def _identity_key(item: dict, key: str | list | tuple):
+        """Build a match key from one field or a junction of fields/paths.
+
+        Returns:
+            A normalized scalar, or a tuple of normalized values for junctions.
+        """
+        if isinstance(key, (list, tuple)):
+            return tuple(normalized_path_value(item, part) for part in key)
+        return normalized_path_value(item, key)
 
     def obj_list_compare(list_name, key, a, b, comparators):
         """Compare two lists of objects.
+
+        `key` may be a single field name, a dotted path (e.g. `type.id`), or a
+        junction (list/tuple of fields/paths) used together as the identity.
+
+        `comparators` entries may likewise be dotted paths so nested vocab
+        objects can be compared on `id` only (e.g. `relation_type.id`).
 
         Returns:
             A dict of differences under keys `A` and `B`, if any.
@@ -225,24 +280,21 @@ def compare_metadata(A: dict, B: dict) -> dict:
             a[list_name] = []
         if list_name not in b.keys():
             b[list_name] = []
-        existing_items = [_normalize_punctuation(i.get(key)) for i in a[list_name]]
+        existing_items = [_identity_key(i, key) for i in a[list_name]]
         for i in b[list_name]:
-            if _normalize_punctuation(i[key]) not in existing_items:
+            item_key = _identity_key(i, key)
+            if item_key not in existing_items:
                 out.setdefault("A", []).append({})
                 out.setdefault("B", []).append(i)
             else:
                 same = True
                 i_2 = [
-                    i2
-                    for i2 in a[list_name]
-                    if _normalize_punctuation(i2[key]) == _normalize_punctuation(i[key])
+                    i2 for i2 in a[list_name] if _identity_key(i2, key) == item_key
                 ][0]
                 for k in comparators:
-                    if not (
-                        deep_compare(
-                            _normalize_punctuation(i.get(k)),
-                            _normalize_punctuation(i_2.get(k)),
-                        )
+                    if not normalized_equal(
+                        get_by_dot_string(i, k),
+                        get_by_dot_string(i_2, k),
                     ):
                         same = False
                 if not same:
@@ -271,9 +323,10 @@ def compare_metadata(A: dict, B: dict) -> dict:
                 people_diff.setdefault("A", []).append(c)
                 people_diff.setdefault("B", []).append(None)
                 break
-            if _normalize_punctuation(
-                c_2["person_or_org"].get("name")
-            ) != _normalize_punctuation(c["person_or_org"].get("name")):
+            if not normalized_equal(
+                c_2["person_or_org"].get("name"),
+                c["person_or_org"].get("name"),
+            ):
                 same = False
             for k in c["person_or_org"].keys():
                 if k == "identifiers":
@@ -283,16 +336,123 @@ def compare_metadata(A: dict, B: dict) -> dict:
                     ):
                         same = False
                 else:
-                    if k not in c_2["person_or_org"].keys() or _normalize_punctuation(
-                        c["person_or_org"][k]
-                    ) != _normalize_punctuation(c_2["person_or_org"][k]):
+                    if k not in c_2["person_or_org"].keys() or not normalized_equal(
+                        c["person_or_org"][k],
+                        c_2["person_or_org"][k],
+                    ):
                         same = False
             if "role" not in c_2.keys() or c["role"]["id"] != c_2["role"]["id"]:
                 same = False
+            # Affiliations: ROR `id` or free-text `name` (server may fill name
+            # for an id). Only compare when the incoming person supplies them.
+            if "affiliations" in c:
+                aff_a = c_2.get("affiliations") or []
+                aff_b = c.get("affiliations") or []
+                vocab_a = {"affiliations": [a for a in aff_a if a.get("id")]}
+                vocab_b = {"affiliations": [a for a in aff_b if a.get("id")]}
+                free_a = {"affiliations": [a for a in aff_a if not a.get("id")]}
+                free_b = {"affiliations": [a for a in aff_b if not a.get("id")]}
+                if obj_list_compare(
+                    "affiliations", "id", vocab_a, vocab_b, ["id"]
+                ) or obj_list_compare(
+                    "affiliations", "name", free_a, free_b, ["name"]
+                ):
+                    same = False
             if not same:
                 people_diff.setdefault("A", []).append(c_2)
                 people_diff.setdefault("B", []).append(c)
         return people_diff
+
+    def compare_funding(list_a, list_b) -> bool:
+        """Compare funding via `obj_list_compare` on shape-specific slices.
+
+        Splits on funder `id` vs `name` and award `id` vs free-text so
+        server-filled labels do not false-diff (same idea as rights).
+
+        Returns:
+            True when any slice differs.
+        """
+        list_a = list_a or []
+        list_b = list_b or []
+
+        def funder_id(item: dict) -> bool:
+            return bool((item.get("funder") or {}).get("id"))
+
+        def free_award(item: dict) -> bool:
+            award = item.get("award") or {}
+            return bool(award) and not award.get("id")
+
+        def no_or_id_award(item: dict) -> bool:
+            award = item.get("award") or {}
+            return not award or bool(award.get("id"))
+
+        slices = [
+            (
+                lambda i: funder_id(i) and no_or_id_award(i),
+                ("funder.id", "award.id"),
+                ["funder.id", "award.id"],
+            ),
+            (
+                lambda i: funder_id(i) and free_award(i),
+                ("funder.id", "award.number", "award.title"),
+                [
+                    "funder.id",
+                    "award.title",
+                    "award.number",
+                    "award.identifiers",
+                    "award.acronym",
+                    "award.program",
+                ],
+            ),
+            (
+                lambda i: not funder_id(i) and no_or_id_award(i),
+                ("funder.name", "award.id"),
+                ["funder.name", "award.id"],
+            ),
+            (
+                lambda i: not funder_id(i) and free_award(i),
+                ("funder.name", "award.number", "award.title"),
+                [
+                    "funder.name",
+                    "award.title",
+                    "award.number",
+                    "award.identifiers",
+                    "award.acronym",
+                    "award.program",
+                ],
+            ),
+        ]
+        for pred, key, comparators in slices:
+            wrap_a = {"funding": [i for i in list_a if pred(i)]}
+            wrap_b = {"funding": [i for i in list_b if pred(i)]}
+            if obj_list_compare("funding", key, wrap_a, wrap_b, comparators):
+                return True
+        return False
+
+    def compare_locations(loc_a, loc_b):
+        """Compare locations features on import keys only (like journal subkeys).
+
+        Compares `geometry`, `place`, `description`, and `identifiers` when
+        present on the incoming feature; ignores GeoJSON `type` / `properties`.
+
+        Returns:
+            A dict of differences under keys `A` and `B`, if any.
+        """
+        feats_a = (loc_a or {}).get("features") or []
+        feats_b = (loc_b or {}).get("features") or []
+        if not feats_a:
+            if not feats_b:
+                return {}
+            return {"A": loc_a, "B": loc_b}
+        if len(feats_a) != len(feats_b):
+            return {"A": loc_a, "B": loc_b}
+        for a_feat, b_feat in zip(feats_a, feats_b, strict=True):
+            for k in ("geometry", "place", "description", "identifiers"):
+                if k not in b_feat:
+                    continue
+                if not normalized_equal(b_feat.get(k), a_feat.get(k)):
+                    return {"A": loc_a, "B": loc_b}
+        return {}
 
     if "files" in B.keys():
         if VERBOSE:
@@ -321,17 +481,19 @@ def compare_metadata(A: dict, B: dict) -> dict:
             output["B"]["access"] = B["access"]
 
     if "pids" in B.keys():
-        pids_diff: dict[str, dict] = {"A": {}, "B": {}}
-        doi_a = A.get("pids", {}).get("doi")
+        # Only compare DOI when the import supplies one. An empty `pids`
+        # map must not look like a request to clear a managed DOI minted
+        # on publish.
         doi_b = B.get("pids", {}).get("doi")
-        if doi_a != doi_b:
-            if doi_a is not None:
-                pids_diff["A"]["doi"] = doi_a
-            if doi_b is not None:
+        if doi_b is not None:
+            doi_a = A.get("pids", {}).get("doi")
+            if doi_a != doi_b:
+                pids_diff: dict[str, dict] = {"A": {}, "B": {}}
+                if doi_a is not None:
+                    pids_diff["A"]["doi"] = doi_a
                 pids_diff["B"]["doi"] = doi_b
-        if pids_diff["A"] or pids_diff["B"]:
-            output["A"]["pids"] = pids_diff["A"]
-            output["B"]["pids"] = pids_diff["B"]
+                output["A"]["pids"] = pids_diff["A"]
+                output["B"]["pids"] = pids_diff["B"]
 
     if "metadata" in B.keys():
         meta_diff: dict[str, dict] = {"A": {}, "B": {}}
@@ -344,6 +506,7 @@ def compare_metadata(A: dict, B: dict) -> dict:
             "version",
             "description",
             "publisher",
+            "copyright",
         ]
         for s in simple_fields:
             if VERBOSE:
@@ -352,9 +515,7 @@ def compare_metadata(A: dict, B: dict) -> dict:
                 app.logger.debug(meta_a.get(s))
             if s in meta_a.keys():
                 if s in meta_b.keys():
-                    if _normalize_punctuation(meta_b[s]) != _normalize_punctuation(
-                        meta_a[s]
-                    ):
+                    if not normalized_equal(meta_b[s], meta_a[s]):
                         meta_diff["A"][s] = meta_a[s]
                         meta_diff["B"][s] = meta_b[s]
                 else:
@@ -389,24 +550,22 @@ def compare_metadata(A: dict, B: dict) -> dict:
                 _normalize_punctuation(t["title"]) for t in meta_a["additional_titles"]
             ]
             for t in meta_b["additional_titles"]:
-                if _normalize_punctuation(t["title"]) not in existing_titles:
+                title_norm = _normalize_punctuation(t["title"])
+                if title_norm not in existing_titles:
                     meta_diff["A"].setdefault("additional_titles", []).append({})
                     meta_diff["B"].setdefault("additional_titles", []).append(t)
                 else:
-                    same = True
                     t_2 = [
                         t2
                         for t2 in meta_a["additional_titles"]
-                        if _normalize_punctuation(t2["title"])
-                        == _normalize_punctuation(t["title"])
+                        if normalized_equal(t2["title"], t["title"])
                     ][0]
                     if (
-                        _normalize_punctuation(t["title"])
-                        != _normalize_punctuation(t_2["title"])
+                        not normalized_equal(t["title"], t_2["title"])
                         or t["type"]["id"] != t_2["type"]["id"]
+                        or get_by_dot_string(t, "lang.id")
+                        != get_by_dot_string(t_2, "lang.id")
                     ):
-                        same = False
-                    if not same:
                         meta_diff["A"].setdefault("additional_titles", []).append(t_2)
                         meta_diff["B"].setdefault("additional_titles", []).append(t)
 
@@ -425,10 +584,10 @@ def compare_metadata(A: dict, B: dict) -> dict:
         if "dates" in meta_b.keys() or "dates" in meta_a.keys():
             comp = obj_list_compare(
                 "dates",
-                "date",
+                ("date", "type.id"),
                 meta_a,
                 meta_b,
-                ["date", "type"],
+                ["date", "type.id", "description"],
             )
             if comp:
                 meta_diff["A"]["dates"] = comp["A"]
@@ -449,7 +608,7 @@ def compare_metadata(A: dict, B: dict) -> dict:
                 "description",
                 meta_a,
                 meta_b,
-                ["description"],
+                ["description", "type.id", "lang.id"],
             )
             if comp:
                 meta_diff["A"]["additional_descriptions"] = comp["A"]
@@ -467,6 +626,91 @@ def compare_metadata(A: dict, B: dict) -> dict:
                 meta_diff["A"]["subjects"] = meta_a["subjects"]
                 meta_diff["B"]["subjects"] = meta_b["subjects"]
 
+        # sizes/formats: plain string lists (same pattern as simple_fields).
+        for field_name in ("sizes", "formats"):
+            if field_name in meta_a.keys():
+                if field_name in meta_b.keys():
+                    if not normalized_equal(meta_a[field_name], meta_b[field_name]):
+                        meta_diff["A"][field_name] = meta_a[field_name]
+                        meta_diff["B"][field_name] = meta_b[field_name]
+                else:
+                    meta_diff["A"][field_name] = meta_a[field_name]
+                    meta_diff["B"][field_name] = None
+            elif field_name in meta_b.keys():
+                meta_diff["A"][field_name] = None
+                meta_diff["B"][field_name] = meta_b[field_name]
+
+        if (
+            "related_identifiers" in meta_b.keys()
+            or "related_identifiers" in meta_a.keys()
+        ):
+            comp = obj_list_compare(
+                "related_identifiers",
+                ("identifier", "scheme"),
+                meta_a,
+                meta_b,
+                [
+                    "identifier",
+                    "scheme",
+                    "relation_type.id",
+                    "resource_type.id",
+                ],
+            )
+            if comp:
+                meta_diff["A"]["related_identifiers"] = comp["A"]
+                meta_diff["B"]["related_identifiers"] = comp["B"]
+
+        if "references" in meta_b.keys() or "references" in meta_a.keys():
+            comp = obj_list_compare(
+                "references",
+                "reference",
+                meta_a,
+                meta_b,
+                ["reference", "identifier", "scheme"],
+            )
+            if comp:
+                meta_diff["A"]["references"] = comp["A"]
+                meta_diff["B"]["references"] = comp["B"]
+
+        if "rights" in meta_b.keys() or "rights" in meta_a.keys():
+            rights_a = meta_a.get("rights") or []
+            rights_b = meta_b.get("rights") or []
+            vocab_a = {"rights": [r for r in rights_a if r.get("id")]}
+            vocab_b = {"rights": [r for r in rights_b if r.get("id")]}
+            free_a = {"rights": [r for r in rights_a if not r.get("id")]}
+            free_b = {"rights": [r for r in rights_b if not r.get("id")]}
+            comp_vocab = obj_list_compare(
+                "rights", "id", vocab_a, vocab_b, ["id"]
+            )
+            comp_free = obj_list_compare(
+                "rights",
+                "title",
+                free_a,
+                free_b,
+                ["title", "description", "link"],
+            )
+            if comp_vocab or comp_free:
+                meta_diff["A"]["rights"] = meta_a.get("rights")
+                meta_diff["B"]["rights"] = meta_b.get("rights")
+
+        if "funding" in meta_b.keys() or "funding" in meta_a.keys():
+            if compare_funding(meta_a.get("funding"), meta_b.get("funding")):
+                meta_diff["A"]["funding"] = meta_a.get("funding")
+                meta_diff["B"]["funding"] = meta_b.get("funding")
+
+        if "locations" in meta_b.keys() or "locations" in meta_a.keys():
+            if "locations" not in meta_a.keys():
+                meta_diff["A"]["locations"] = None
+                meta_diff["B"]["locations"] = meta_b["locations"]
+            elif "locations" not in meta_b.keys():
+                meta_diff["A"]["locations"] = meta_a["locations"]
+                meta_diff["B"]["locations"] = None
+            else:
+                comp = compare_locations(meta_a["locations"], meta_b["locations"])
+                if comp:
+                    meta_diff["A"]["locations"] = comp["A"]
+                    meta_diff["B"]["locations"] = comp["B"]
+
         if meta_diff["A"] or meta_diff["B"]:
             output["A"]["metadata"] = meta_diff["A"]
             output["B"]["metadata"] = meta_diff["B"]
@@ -477,6 +721,7 @@ def compare_metadata(A: dict, B: dict) -> dict:
         custom_diff: dict[str, dict] = {"A": {}, "B": {}}
 
         simple_fields = [
+            "code:codeRepository",
             "hclegacy:collection",
             "hclegacy:file_location",
             "hclegacy:file_pid",
@@ -496,6 +741,7 @@ def compare_metadata(A: dict, B: dict) -> dict:
             "kcr:degree",
             "kcr:discipline",
             "kcr:edition",
+            "kcr:institution_department",
             "kcr:media",
             "kcr:meeting_organization",
             "kcr:notes",
@@ -512,17 +758,8 @@ def compare_metadata(A: dict, B: dict) -> dict:
             if s in custom_b.keys():
                 same = True
                 if s in custom_a.keys():
-                    if type(custom_a[s]) is str:
-                        if unicodedata.normalize(
-                            "NFC", custom_b[s]
-                        ) != unicodedata.normalize("NFC", custom_a[s]):
-                            same = False
-                    elif type(custom_a[s]) is int:
-                        if custom_b[s] != custom_a[s]:
-                            same = False
-                    elif type(custom_a[s]) is list:
-                        if custom_b[s] != custom_a[s]:
-                            same = False
+                    if not normalized_equal(custom_a[s], custom_b[s]):
+                        same = False
                 else:
                     same = False
                     custom_a[s] = None
@@ -548,15 +785,56 @@ def compare_metadata(A: dict, B: dict) -> dict:
                 custom_diff["A"]["hclegacy:groups_for_deposit"] = comp["A"]
                 custom_diff["B"]["hclegacy:groups_for_deposit"] = comp["B"]
 
+        if (
+            "kcr:book_series" in custom_b.keys()
+            or "kcr:book_series" in custom_a.keys()
+        ):
+            comp = obj_list_compare(
+                "kcr:book_series",
+                ("series_title", "series_volume"),
+                custom_a,
+                custom_b,
+                ["series_title", "series_volume"],
+            )
+            if comp:
+                custom_diff["A"]["kcr:book_series"] = comp["A"]
+                custom_diff["B"]["kcr:book_series"] = comp["B"]
+
+        # CodeMeta: programming languages are a vocab id list; status is a
+        # single vocab object — compare `id` only so titles do not false-diff.
+        if (
+            "code:programmingLanguage" in custom_b.keys()
+            or "code:programmingLanguage" in custom_a.keys()
+        ):
+            comp = obj_list_compare(
+                "code:programmingLanguage",
+                "id",
+                custom_a,
+                custom_b,
+                ["id"],
+            )
+            if comp:
+                custom_diff["A"]["code:programmingLanguage"] = comp["A"]
+                custom_diff["B"]["code:programmingLanguage"] = comp["B"]
+
+        status_field = "code:developmentStatus"
+        if status_field in custom_b.keys() or status_field in custom_a.keys():
+            if get_by_dot_string(custom_a, f"{status_field}.id") != get_by_dot_string(
+                custom_b, f"{status_field}.id"
+            ):
+                custom_diff["A"][status_field] = custom_a.get(status_field)
+                custom_diff["B"][status_field] = custom_b.get(status_field)
+
         if "imprint:imprint" in custom_b.keys():
             if "imprint:imprint" not in custom_a.keys():
                 custom_a["imprint:imprint"] = {}
             same = True
-            for k in ["pages", "isbn", "title"]:
+            for k in ["pages", "isbn", "title", "place", "edition"]:
                 if k in custom_b["imprint:imprint"].keys():
                     if k in custom_a["imprint:imprint"].keys():
-                        if custom_a["imprint:imprint"][k] != unicodedata.normalize(
-                            "NFC", custom_b["imprint:imprint"][k]
+                        if not normalized_equal(
+                            custom_a["imprint:imprint"][k],
+                            custom_b["imprint:imprint"][k],
                         ):
                             same = False
                     else:
@@ -579,11 +857,12 @@ def compare_metadata(A: dict, B: dict) -> dict:
             if "journal:journal" not in custom_a.keys():
                 custom_a["journal:journal"] = {}
             same = True
-            for k in ["issn", "issue", "pages", "title"]:
+            for k in ["issn", "issue", "pages", "title", "volume"]:
                 if k in custom_b["journal:journal"].keys():
                     if k in custom_a["journal:journal"].keys():
-                        if custom_a["journal:journal"][k] != unicodedata.normalize(
-                            "NFC", custom_b["journal:journal"][k]
+                        if not normalized_equal(
+                            custom_a["journal:journal"][k],
+                            custom_b["journal:journal"][k],
                         ):
                             same = False
                     else:
@@ -592,6 +871,63 @@ def compare_metadata(A: dict, B: dict) -> dict:
             if not same:
                 custom_diff["A"]["journal:journal"] = custom_a["journal:journal"]
                 custom_diff["B"]["journal:journal"] = custom_b["journal:journal"]
+
+        if "meeting:meeting" in custom_b.keys():
+            if "meeting:meeting" not in custom_a.keys():
+                custom_a["meeting:meeting"] = {}
+            same = True
+            for k in [
+                "acronym",
+                "dates",
+                "place",
+                "session",
+                "session_part",
+                "title",
+                "url",
+            ]:
+                if k in custom_b["meeting:meeting"].keys():
+                    if k in custom_a["meeting:meeting"].keys():
+                        if not normalized_equal(
+                            custom_a["meeting:meeting"][k],
+                            custom_b["meeting:meeting"][k],
+                        ):
+                            same = False
+                    else:
+                        same = False
+                        custom_a["meeting:meeting"][k] = None
+            if not normalized_equal(
+                custom_b["meeting:meeting"].get("identifiers"),
+                custom_a["meeting:meeting"].get("identifiers"),
+            ):
+                same = False
+            if not same:
+                custom_diff["A"]["meeting:meeting"] = custom_a["meeting:meeting"]
+                custom_diff["B"]["meeting:meeting"] = custom_b["meeting:meeting"]
+
+        if "thesis:thesis" in custom_b.keys():
+            if "thesis:thesis" not in custom_a.keys():
+                custom_a["thesis:thesis"] = {}
+            same = True
+            for k in [
+                "university",
+                "department",
+                "type",
+                "date_submitted",
+                "date_defended",
+            ]:
+                if k in custom_b["thesis:thesis"].keys():
+                    if k in custom_a["thesis:thesis"].keys():
+                        if not normalized_equal(
+                            custom_a["thesis:thesis"][k],
+                            custom_b["thesis:thesis"][k],
+                        ):
+                            same = False
+                    else:
+                        same = False
+                        custom_a["thesis:thesis"][k] = None
+            if not same:
+                custom_diff["A"]["thesis:thesis"] = custom_a["thesis:thesis"]
+                custom_diff["B"]["thesis:thesis"] = custom_b["thesis:thesis"]
 
         if custom_diff["A"] or custom_diff["B"]:
             output["A"]["custom_fields"] = custom_diff["A"]

@@ -9,6 +9,7 @@
 """Helper class to perform operations on Records."""
 
 import datetime
+from copy import deepcopy
 from pprint import pformat
 from typing import Any
 
@@ -932,7 +933,9 @@ class RecordsHelper:
                     "no_updates flag is set, so not updating "
                     "existing record with changed metadata..."
                 )
-            update_payload = existing_metadata.copy()
+            # Deep copy so nested mutations (e.g. rights sanitize) do not
+            # alter the existing record dump used for comparison / logging.
+            update_payload = deepcopy(existing_metadata)
             for key, val in differences["B"].items():
                 if key in [
                     "access",
@@ -947,7 +950,10 @@ class RecordsHelper:
                         else:
                             update_payload.setdefault(key, {})[k2] = metadata[key][k2]
             app.logger.info("updating existing record with new metadata...")
-            new_comparison = compare_metadata(existing_metadata, update_payload)
+            # Confirm the merged payload matches the import source for the
+            # fields compare_metadata cares about (not existing vs payload —
+            # those differ by construction whenever an update is needed).
+            new_comparison = compare_metadata(update_payload, metadata)
             if new_comparison:
                 raise ExistingRecordNotUpdatedError(
                     "    metadata still does not match migration "
@@ -987,11 +993,12 @@ class RecordsHelper:
                     print(
                         f"update_payload['files']: {pformat(update_payload['files'])}"
                     )
-                # Invenio validator will reject other
-                # rights metadata values from existing records
-                if existing_metadata["metadata"].get("rights"):
-                    existing_metadata["metadata"]["rights"] = [
-                        {"id": r["id"]} for r in existing_metadata["metadata"]["rights"]
+                # Vocab rights often carry dump-only fields (title/icon/…) that
+                # the draft validator rejects; keep free-text rights intact.
+                rights = update_payload.get("metadata", {}).get("rights")
+                if rights:
+                    update_payload["metadata"]["rights"] = [
+                        {"id": r["id"]} if r.get("id") else r for r in rights
                     ]
                 app.logger.info("metadata updated to match migration source")
                 try:

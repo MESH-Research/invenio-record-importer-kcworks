@@ -145,7 +145,9 @@ class RecordLoader:
             ValueError: Raised when the operation fails.
         """
         if sourceid_schemes is None:
-            sourceid_schemes = ["import-recid"]
+            # Primary + optional secondary (empty = unused). Matches
+            # `service.py`, which always passes `[id_scheme, alternate_id_scheme]`.
+            sourceid_schemes = ["import-recid", ""]
         self.user_id = user_id
         self.community_id = community_id
         self.import_identifier = community_id or user_id
@@ -171,7 +173,8 @@ class RecordLoader:
                 os.makedirs(os.path.dirname(self.failed_log_path), exist_ok=True)
             if not os.path.exists(os.path.dirname(self.created_log_path)):
                 os.makedirs(os.path.dirname(self.created_log_path), exist_ok=True)
-        self.sourceid_scheme, self.sourceid_scheme2 = sourceid_schemes
+        schemes = list(sourceid_schemes) + [""]
+        self.sourceid_scheme, self.sourceid_scheme2 = schemes[0], schemes[1]
 
         self.created_records = self._get_created_records()
         (

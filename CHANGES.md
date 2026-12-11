@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.7 (2026-12-11)
+
+- **Record updating**: Fix dropped fields when updating an existing record.
+- **Testing**: Minor test maintenance.
+- **Vocabularies**: Remove defunct identifier schemes from scheme vocabularies.
+
 ## 1.1.6 (2026-12-03)
 
 - **Embargoed record handling**: Fix loader handling of access validation
