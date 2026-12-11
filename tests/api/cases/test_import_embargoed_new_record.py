@@ -78,6 +78,21 @@ def run_import(
         if access is not None:
             test_metadata.update_metadata({"access": copy.deepcopy(access)})
 
+        # Seed linked group collections for `hclegacy:groups_for_deposit` so
+        # the loader does not call Profiles to create them. Under requests_mock
+        # that path raises NoMockAddress, which `_handle_raised_exception`
+        # re-raises (not in its allowlist) and fails the test.
+        for group in test_metadata.metadata_in.get("custom_fields", {}).get(
+            "hclegacy:groups_for_deposit", []
+        ):
+            minimal_community_factory(
+                slug=group["group_name"].lower().replace(" ", "-"),
+                custom_fields={
+                    "kcr:commons_group_id": group["group_identifier"],
+                    "kcr:commons_group_name": group["group_name"],
+                },
+            )
+
         upload = FileData(
             filename=FILE_KEY,
             stream=open(file_path, "rb"),
