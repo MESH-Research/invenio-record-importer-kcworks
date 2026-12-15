@@ -1234,9 +1234,9 @@ class RecordsHelper:
     def _apply_artificial_created_date(self, result, created_timestamp_override, uow):
         """Set the artificial created date on the record model.
 
-        This updates only the record model's created timestamp. Event updating
-        is handled separately in _override_created_timestamp after the record
-        is added to the community.
+        This updates only the record model's created timestamp. Community-event
+        backdating is handled later in the loader, after the record has been
+        added to every community.
         """
         RecordsHelper._update_record_created_date(
             result._record, created_timestamp_override, uow

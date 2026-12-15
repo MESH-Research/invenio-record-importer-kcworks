@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0 (2026-12-15)
+
+- **Imported record stats**: Properly backdate records of community inclusion
+  when records are imported with backdated created dates, and roll back the
+  stats collection bookmarks for affected communities so that the changes will
+  be reflected in the next round of stats calculations.
+
 ## 1.1.7 (2026-12-11)
 
 - **Record updating**: Fix dropped fields when updating an existing record.

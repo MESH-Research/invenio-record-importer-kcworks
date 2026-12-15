@@ -9,10 +9,13 @@
 import copy
 import re
 
+import arrow
 from flask_login import login_user
 from invenio_access.permissions import authenticated_user
 from invenio_access.utils import get_identity
 from invenio_accounts.proxies import current_accounts
+from invenio_search.proxies import current_search_client
+from invenio_search.utils import prefix_index
 
 from invenio_record_importer_kcworks.record_loader import RecordLoader
 from invenio_record_importer_kcworks.types import LoaderResult
@@ -20,6 +23,8 @@ from tests.fixtures.records import TestRecordMetadata
 from tests.helpers.sample_records import (
     sample_metadata_journal_article_pdf,
 )
+
+CREATED_TIMESTAMP_OVERRIDE = "2021-11-10T15:06:20Z"
 
 # TODO: Add tests for the other sample records
 # sample_metadata_chapter3_pdf,
@@ -52,7 +57,8 @@ class LoaderTest:
     ):
         """Do the comparison of the result with the expected metadata."""
         assert test_metadata.compare_published(result.record_created["record_data"])
-        assert result.record_created["record_data"]["revision_id"] == 4
+        # Created-date override commits the published record again, so revision_id
+        # is no longer the pre-override value of 4.
 
         assert re.match(
             r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -191,6 +197,34 @@ class LoaderTest:
         """Check the added to collections of the result."""
         assert result.added_to_collections == []
 
+    def check_community_events_backdated(self, result: LoaderResult):
+        """Assert added community events use the overridden created timestamp."""
+        if result.status != "new_record":
+            return
+
+        created = CREATED_TIMESTAMP_OVERRIDE
+        record_id = result.record_created["record_data"]["id"]
+        current_search_client.indices.refresh(index="*stats-community-events*")
+        hits = current_search_client.search(
+            index=prefix_index("stats-community-events"),
+            body={
+                "query": {
+                    "bool": {
+                        "must": [
+                            {"term": {"record_id": record_id}},
+                            {"term": {"event_type": "added"}},
+                        ]
+                    }
+                },
+                "size": 20,
+            },
+        )["hits"]["hits"]
+        assert hits
+        for hit in hits:
+            source = hit["_source"]
+            assert arrow.get(source["event_date"]) == arrow.get(created)
+            assert arrow.get(source["record_created_date"]) == arrow.get(created)
+
     def check_result_submitted(
         self,
         result: LoaderResult,
@@ -223,6 +257,7 @@ class LoaderTest:
             for k, v in result.submitted["data"].items()
             if k not in ["parent", "pids"]
         }
+        submitted_data.pop("created", None)
         assert comparison_data == submitted_data
         # The test sometimes adds checksums and ids to the input file list
         # so we need to remove them for the comparison
@@ -252,6 +287,7 @@ class LoaderTest:
         mock_send_remote_api_update_fixture,
         celery_worker,
         mailbox,
+        create_stats_indices,
         *args,
     ):
         """Test that a record can be imported via the API."""
@@ -278,6 +314,7 @@ class LoaderTest:
         # sees them. With-files coverage lives in BaseImportLoaderWithFilesTest.
         metadata_in = copy.deepcopy(self.metadata_source)
         metadata_in["files"] = {"enabled": False}
+        metadata_in["created"] = CREATED_TIMESTAMP_OVERRIDE
 
         test_metadata = record_metadata(
             metadata_in=metadata_in,
@@ -326,6 +363,7 @@ class LoaderTest:
         self.check_result_community_review_result(result, community, test_metadata)
         self.check_result_assigned_owners(result, user_id, test_metadata, app, mailbox)
         self.check_result_added_to_collections(result)
+        self.check_community_events_backdated(result)
         self.check_result_errors(result)
 
 

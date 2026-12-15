@@ -63,6 +63,9 @@ from invenio_record_importer_kcworks.types import (
 from invenio_record_importer_kcworks.utils.utils import (
     replace_value_in_nested_dict,
 )
+from invenio_stats_dashboard.services.components import (
+    update_community_events_created_date,
+)
 
 
 def _strip_exported_parent_id_if_absent(parent: dict) -> None:
@@ -305,12 +308,12 @@ class RecordLoader:
         created_timestamp_override: str,
         uow: UnitOfWork | None = None,
     ) -> None:
-        """Override the created timestamp of a draft record and update related events.
+        """Override the created timestamp of a draft or published record.
 
         If we want to override the created timestamp, we need to do it
-        manually here because normal record api objects operations don't
-        have access to that model field. We also update the stats-community-events
-        index to reflect the artificial created date.
+        manually here because normal record API object operations don't
+        have access to that model field. Community-event backdating happens
+        later, after the record has been added to every community.
         """
         if (
             created_timestamp_override
@@ -333,77 +336,6 @@ class RecordLoader:
                     f"Failed to parse timestamp: {created_timestamp_override}"
                 )
                 return
-
-            # Update events in the stats-community-events index
-            try:
-                from invenio_search import current_search_client
-                from invenio_search.utils import prefix_index
-
-                # Force a refresh to make sure events are searchable
-                current_search_client.indices.refresh(
-                    index=prefix_index("stats-community-events")
-                )
-
-                # Get the community ID from the record
-                if hasattr(record.parent, "communities"):
-                    record_communities = record.parent.communities.ids
-                    app.logger.error(f"Record communities: {record_communities}")
-                else:
-                    record_communities = []
-
-                if record_communities:
-                    for community_id in record_communities:
-                        app.logger.debug(f"Community ID: {community_id}")
-                        app.logger.debug(f"Record PID value: {record.pid.pid_value}")
-                        search_query = {
-                            "query": {
-                                "bool": {
-                                    "must": [
-                                        {
-                                            "term": {
-                                                "record_id": str(record.pid.pid_value)
-                                            }
-                                        },
-                                        {"term": {"community_id": community_id}},
-                                    ]
-                                }
-                            }
-                        }
-                        search_result = current_search_client.search(
-                            index=prefix_index("stats-community-events"),
-                            body=search_query,
-                        )
-
-                        for hit in search_result["hits"]["hits"]:
-                            event_id = hit["_id"]
-                            hit["_source"]
-                            update_body = {
-                                "doc": {
-                                    "record_created_date": created_timestamp_override
-                                }
-                            }
-                            current_search_client.update(
-                                index=prefix_index("stats-community-events"),
-                                id=event_id,
-                                body=update_body,
-                            )
-
-                    # Refresh the index after all updates to ensure they're searchable
-                    current_search_client.indices.refresh(
-                        index=prefix_index("stats-community-events")
-                    )
-
-                    app.logger.info(
-                        f"Updated stats-community-events index for record {record.id} "
-                        f"to use original creation date: {created_timestamp_override}"
-                    )
-                else:
-                    app.logger.warning(f"No communities found for record {record.id}")
-            except Exception as e:
-                app.logger.warning(
-                    f"Failed to update stats-community-events index "
-                    f"for record {record.id}: {e}"
-                )
 
     def load(
         self,
@@ -704,6 +636,15 @@ class RecordLoader:
                     record_source=user_system,
                 )
             )
+
+            created_timestamp_override = result.submitted["created_timestamp_override"]
+            if created_timestamp_override and RecordsHelper._validate_timestamp(
+                created_timestamp_override
+            ):
+                update_community_events_created_date(
+                    record_id=draft_id,
+                    new_created_date=created_timestamp_override,
+                )
 
             # Retrieve final metadata record
             final_metadata_record = records_service.read(system_identity, id_=draft_id)

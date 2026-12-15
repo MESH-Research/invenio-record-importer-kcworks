@@ -24,7 +24,7 @@ from tests.helpers.sample_records import (
     sample_metadata_journal_article_pdf,
 )
 
-from .test_loader_metadata_success import LoaderTest
+from .test_loader_metadata_success import CREATED_TIMESTAMP_OVERRIDE, LoaderTest
 
 
 class LoaderFilesTest(LoaderTest):
@@ -59,6 +59,7 @@ class LoaderFilesTest(LoaderTest):
         test_sample_files_folder,
         reindex_resource_types,
         reindex_date_types,
+        create_stats_indices,
     ):
         """Test importing a record with files."""
         app = running_app.app
@@ -131,8 +132,10 @@ class LoaderFilesTest(LoaderTest):
         ]
         file_entries = {f["key"]: f for f in file_list}
 
+        metadata_in = copy.deepcopy(self.metadata_source)
+        metadata_in["created"] = CREATED_TIMESTAMP_OVERRIDE
         test_metadata = record_metadata_with_files(
-            metadata_in=self.metadata_source,
+            metadata_in=metadata_in,
             community_list=[community],
             owner_id=user_id,
             file_entries=file_entries,
@@ -197,6 +200,7 @@ class LoaderFilesTest(LoaderTest):
         self.check_result_community_review_result(result, community, test_metadata)
         self.check_result_assigned_owners(result, user_id, test_metadata, app, mailbox)
         self.check_result_added_to_collections(result)
+        self.check_community_events_backdated(result)
         self.check_result_submitted(result, test_metadata, app)
         self.check_result_errors(result)
         assert result.log_object
