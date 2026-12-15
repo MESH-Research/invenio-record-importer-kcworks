@@ -948,6 +948,10 @@ class RecordsHelper:
                         if val[k2] is None:
                             update_payload.setdefault(key, {}).pop(k2)
                         else:
+                            # DOI: copy the full incoming pid object when the
+                            # identifier changed. Same-identifier shape noise
+                            # is filtered in compare_metadata, so existing
+                            # provider/client on the deepcopy are preserved.
                             update_payload.setdefault(key, {})[k2] = metadata[key][k2]
             app.logger.info("updating existing record with new metadata...")
             # Confirm the merged payload matches the import source for the

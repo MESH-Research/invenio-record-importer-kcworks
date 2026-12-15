@@ -202,6 +202,9 @@ def test_reimport_changed_title_is_published(
 
     Same path as the embargo date change, but the only changed field is the
     title, to show the publish step applies to any metadata-only update.
+
+    The reimport DOI supplies `identifier` only (no `provider`/`client`),
+    matching real import payloads against a stored datacite PID shape.
     """
     doi = "10.17613/reimport-title-change"
     user_id, community = _setup_user_and_community(
@@ -217,7 +220,11 @@ def test_reimport_changed_title_is_published(
     _refresh_search()
 
     test_metadata.update_metadata({"metadata|title": "A Changed Title For Re-import"})
-    second = _load(community["id"], user_id, test_metadata.metadata_in)
+    # Import payloads often omit provider/client; identifier-only compare
+    # must not treat that as a DOI change.
+    reimport_payload = copy.deepcopy(test_metadata.metadata_in)
+    reimport_payload["pids"] = {"doi": {"identifier": doi}}
+    second = _load(community["id"], user_id, reimport_payload)
     assert second.errors == []
     assert second.status in ("updated_published", "updated_draft")
     _refresh_search()
@@ -225,3 +232,5 @@ def test_reimport_changed_title_is_published(
     record_id = first.record_created["record_data"]["id"]
     published = records_service.read(system_identity, id_=record_id).to_dict()
     assert published["metadata"]["title"] == "A Changed Title For Re-import"
+    assert published["pids"]["doi"]["identifier"] == doi
+    assert published["pids"]["doi"]["provider"] == "datacite"

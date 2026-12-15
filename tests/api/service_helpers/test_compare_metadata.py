@@ -45,6 +45,49 @@ def _base_record(**overrides):
     return record
 
 
+def test_compare_metadata_doi_ignores_provider_and_client():
+    """Same DOI identifier with different provider/client is not a diff."""
+    existing = _base_record(
+        pids={
+            "doi": {
+                "identifier": "10.17613/abc",
+                "provider": "datacite",
+                "client": "datacite",
+            }
+        }
+    )
+    incoming = _base_record(pids={"doi": {"identifier": "10.17613/abc"}})
+
+    assert compare_metadata(existing, incoming) == {}
+
+
+def test_compare_metadata_doi_detects_identifier_change():
+    """Different DOI identifiers are reported under pids."""
+    existing = _base_record(
+        pids={
+            "doi": {
+                "identifier": "10.17613/abc",
+                "provider": "datacite",
+                "client": "datacite",
+            }
+        }
+    )
+    incoming = _base_record(
+        pids={
+            "doi": {
+                "identifier": "10.17613/xyz",
+                "provider": "datacite",
+                "client": "datacite",
+            }
+        }
+    )
+
+    differences = compare_metadata(existing, incoming)
+
+    assert differences["A"]["pids"]["doi"]["identifier"] == "10.17613/abc"
+    assert differences["B"]["pids"]["doi"]["identifier"] == "10.17613/xyz"
+
+
 def test_compare_metadata_detects_new_copyright():
     """Field `copyright` absent on A and present on B appears in the B-side diff."""
     existing = _base_record()

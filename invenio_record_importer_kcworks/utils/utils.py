@@ -288,9 +288,9 @@ def compare_metadata(A: dict, B: dict) -> dict:
                 out.setdefault("B", []).append(i)
             else:
                 same = True
-                i_2 = [
-                    i2 for i2 in a[list_name] if _identity_key(i2, key) == item_key
-                ][0]
+                i_2 = [i2 for i2 in a[list_name] if _identity_key(i2, key) == item_key][
+                    0
+                ]
                 for k in comparators:
                     if not normalized_equal(
                         get_by_dot_string(i, k),
@@ -354,9 +354,7 @@ def compare_metadata(A: dict, B: dict) -> dict:
                 free_b = {"affiliations": [a for a in aff_b if not a.get("id")]}
                 if obj_list_compare(
                     "affiliations", "id", vocab_a, vocab_b, ["id"]
-                ) or obj_list_compare(
-                    "affiliations", "name", free_a, free_b, ["name"]
-                ):
+                ) or obj_list_compare("affiliations", "name", free_a, free_b, ["name"]):
                     same = False
             if not same:
                 people_diff.setdefault("A", []).append(c_2)
@@ -481,17 +479,18 @@ def compare_metadata(A: dict, B: dict) -> dict:
             output["B"]["access"] = B["access"]
 
     if "pids" in B.keys():
-        # Only compare DOI when the import supplies one. An empty `pids`
-        # map must not look like a request to clear a managed DOI minted
-        # on publish.
-        doi_b = B.get("pids", {}).get("doi")
+        # Compare DOI on identifier only. Provider/client are system
+        # enrichment; treating the whole object as a diff rewrote draft
+        # pids on reimport (e.g. slim `{identifier}` payloads) and broke
+        # publish. An empty `pids` map must not look like clearing a DOI.
+        doi_b = B.get("pids", {}).get("doi", {}).get("identifier")
         if doi_b is not None:
-            doi_a = A.get("pids", {}).get("doi")
+            doi_a = A.get("pids", {}).get("doi", {}).get("identifier")
             if doi_a != doi_b:
                 pids_diff: dict[str, dict] = {"A": {}, "B": {}}
                 if doi_a is not None:
-                    pids_diff["A"]["doi"] = doi_a
-                pids_diff["B"]["doi"] = doi_b
+                    pids_diff["A"].setdefault("doi", {})["identifier"] = doi_a
+                pids_diff["B"].setdefault("doi", {})["identifier"] = doi_b
                 output["A"]["pids"] = pids_diff["A"]
                 output["B"]["pids"] = pids_diff["B"]
 
@@ -679,9 +678,7 @@ def compare_metadata(A: dict, B: dict) -> dict:
             vocab_b = {"rights": [r for r in rights_b if r.get("id")]}
             free_a = {"rights": [r for r in rights_a if not r.get("id")]}
             free_b = {"rights": [r for r in rights_b if not r.get("id")]}
-            comp_vocab = obj_list_compare(
-                "rights", "id", vocab_a, vocab_b, ["id"]
-            )
+            comp_vocab = obj_list_compare("rights", "id", vocab_a, vocab_b, ["id"])
             comp_free = obj_list_compare(
                 "rights",
                 "title",
@@ -785,10 +782,7 @@ def compare_metadata(A: dict, B: dict) -> dict:
                 custom_diff["A"]["hclegacy:groups_for_deposit"] = comp["A"]
                 custom_diff["B"]["hclegacy:groups_for_deposit"] = comp["B"]
 
-        if (
-            "kcr:book_series" in custom_b.keys()
-            or "kcr:book_series" in custom_a.keys()
-        ):
+        if "kcr:book_series" in custom_b.keys() or "kcr:book_series" in custom_a.keys():
             comp = obj_list_compare(
                 "kcr:book_series",
                 ("series_title", "series_volume"),
