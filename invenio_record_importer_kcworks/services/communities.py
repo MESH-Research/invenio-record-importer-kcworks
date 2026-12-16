@@ -466,6 +466,42 @@ class CommunitiesHelper:
                 "the community because its DOI cannot be registered"
             )
 
+    def _publish_restricted_then_include(
+        self, draft_id: str, community_id: str, record: dict, uow
+    ) -> dict:
+        """Publish a restricted draft, then include it in the community.
+
+        Community-submission publishes as a side effect of acceptance, and
+        DataCite will not register a DOI for a restricted record on that
+        path. Publish the draft first (registration is skipped / NEW DOIs
+        may be stripped), then attach via community-inclusion.
+
+        Args:
+            draft_id: Draft or record id.
+            community_id: Community UUID (not slug).
+            record: Current draft/record dict (for status).
+            uow: Unit of work shared with the caller.
+
+        Returns:
+            Result dict from community inclusion (or acceptance payload).
+        """
+        if record.get("status") in ["draft", "draft_with_review"]:
+            app.logger.info(
+                "    restricted record: publishing directly, then "
+                "including in community..."
+            )
+            published = records_service.publish(system_identity, id_=draft_id)
+            assert published.data["status"] == "published"
+        else:
+            app.logger.info(
+                "    restricted record already published: including "
+                "in community..."
+            )
+        review_accepted, _ = self.add_published_record_to_community(
+            draft_id, community_id, uow=uow
+        )
+        return review_accepted  # type: ignore[return-value]
+
     def _handle_existing_review_request(self, draft_id: str, uow) -> str | None:
         """Clear any existing review that would conflict with a new community attach.
 
@@ -561,9 +597,11 @@ class CommunitiesHelper:
         """Publish a draft record to a community.
 
         If the record is already published to the community, the record is
-        skipped. If an existing review request for the record to the community
-        is found, it is continued and accepted. Otherwise a new review request
-        is created and accepted.
+        skipped. Restricted records are published directly, then attached via
+        community-inclusion (DataCite cannot register a DOI during
+        community-submission while `access.record` is restricted). Otherwise
+        a community-submission review is created and accepted (or an existing
+        review is continued).
 
         Params:
             draft_id (str): the id of the draft record
@@ -585,8 +623,13 @@ class CommunitiesHelper:
             )
             return {"status": "already_published"}
 
-        if record:
-            self._validate_restricted_record_publication(record)
+        # Restricted records: publish first, then community-inclusion.
+        # Community-submission cannot register a DataCite DOI while
+        # access.record is restricted.
+        if record and record.get("access", {}).get("record") == "restricted":
+            return self._publish_restricted_then_include(
+                draft_id, community_id, record, uow
+            )
 
         self._handle_existing_review_request(draft_id, uow)
 

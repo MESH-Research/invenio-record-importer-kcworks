@@ -3005,7 +3005,7 @@ provides-extras = ["tests", "elasticsearch7", "opensearch1", "opensearch2"]
 
 [[package]]
 name = "invenio-record-importer-kcworks"
-version = "1.2.0"
+version = "1.2.1"
 source = { editable = "." }
 dependencies = [
     { name = "click" },
@@ -3430,7 +3430,7 @@ wheels = [
 
 [[package]]
 name = "invenio-stats-dashboard"
-version = "0.11.0"
+version = "0.11.1"
 source = { editable = "../invenio-stats-dashboard" }
 dependencies = [
     { name = "arrow" },
@@ -3970,7 +3970,7 @@ wheels = [
 
 [[package]]
 name = "kcworks"
-version = "1.13.2"
+version = "1.13.3"
 source = { editable = "../../../../" }
 dependencies = [
     { name = "aiohttp" },

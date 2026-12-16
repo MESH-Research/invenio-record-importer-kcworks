@@ -25,6 +25,7 @@ from tests.helpers.sample_records import sample_metadata_thesis_pdf
 
 FILE_KEY = "system-dynamics-growth-distribution-and-financialization.pdf"
 SOURCE_ID = "38087505"
+EXTERNAL_DOI = "10.1234/restricted-import-external"
 EMBARGO_ONLY_ACCESS = {
     "embargo": {
         "active": True,
@@ -50,8 +51,8 @@ def run_import(
 ):
     """Return a function that imports one thesis via `load_all`.
 
-    The function takes an `access` block (or `None` to omit it) and uses
-    the API's default flags.
+    The function takes an `access` block (or `None` to omit it) and optional
+    extra metadata overlays, and uses the API's default flags.
     """
     u = user_factory(email="test@example.com", token=True, oauth_id=None)
     user_id = u.user.id
@@ -61,7 +62,9 @@ def run_import(
     community = minimal_community_factory(owner=user_id, slug="neh").to_dict()
     file_path = test_sample_files_folder / FILE_KEY
 
-    def _run(access: dict | None) -> APIResponsePayload:
+    def _run(
+        access: dict | None, metadata_updates: dict | None = None
+    ) -> APIResponsePayload:
         test_metadata = record_metadata(
             metadata_in=sample_metadata_thesis_pdf,
             community_list=[community],
@@ -77,6 +80,8 @@ def run_import(
         })
         if access is not None:
             test_metadata.update_metadata({"access": copy.deepcopy(access)})
+        if metadata_updates:
+            test_metadata.update_metadata(copy.deepcopy(metadata_updates))
 
         # Seed linked group collections for `hclegacy:groups_for_deposit` so
         # the loader does not call Profiles to create them. Under requests_mock
@@ -163,16 +168,33 @@ def test_import_invalid_access_is_reported_as_validation_error(run_import):
     assert any("validation_error" in e for e in error["errors"])
 
 
-def test_import_exception_raised_out_of_load_is_reported(run_import):
-    """A failure that `load()` does not catch still appears in `errors`.
+def test_import_restricted_record_publishes_then_includes(run_import):
+    """Restricted records publish directly, then join the community.
 
-    A restricted record raises `RestrictedRecordPublicationError` at the
-    community step, which propagates out of `load()` to `load_all`.
+    Community-submission cannot register a DataCite DOI for restricted
+    access, so the loader publishes first and uses community-inclusion.
+    Uses an external DOI (typical import shape), not the sample's managed
+    `10.17613` datacite DOI.
     """
-    response = run_import({"record": "restricted", "files": "restricted"})
+    response = run_import(
+        {"record": "restricted", "files": "restricted"},
+        metadata_updates={
+            "pids": {
+                "doi": {
+                    "identifier": EXTERNAL_DOI,
+                    "provider": "external",
+                }
+            }
+        },
+    )
 
-    assert response.imported_records == []
-    assert len(response.errors) == 1
-    error = response.errors[0]
-    assert error["source_id"] == SOURCE_ID
-    assert error["errors"]
+    assert response.errors == []
+    assert len(response.imported_records) == 1
+    record_id = response.imported_records[0]["record_id"]
+    record = records_service.read(system_identity, id_=record_id).to_dict()
+    assert record["access"]["record"] == "restricted"
+    assert record["access"]["files"] == "restricted"
+    assert record["status"] == "published"
+    assert record["parent"]["communities"]["ids"]
+    assert record["pids"]["doi"]["identifier"] == EXTERNAL_DOI
+    assert record["pids"]["doi"]["provider"] == "external"
