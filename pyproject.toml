@@ -4,7 +4,7 @@ requires = ["babel>2.8", "setuptools>=83", "wheel"]
 
 [project]
 name = "invenio-record-importer-kcworks"
-version = "1.3.0"
+version = "1.3.1"
 description = "Bulk import records into a InvenioRDM instance configured for Knowledge Commons Works"
 readme = "README.md"
 keywords = [
@@ -208,40 +208,55 @@ ini_options.addopts = """
 --ignore=invenio_record_importer_kcworks/deprecated
 --cov=invenio_record_importer_kcworks
 --cov-report=term-missing
+-p celery.contrib.pytest
+-p tests.fixtures.logging
+-p tests.fixtures.celery
+-p tests.fixtures.custom_fields
+-p tests.fixtures.frontend
+-p tests.fixtures.identifiers
+-p tests.fixtures.mail
+-p tests.fixtures.stats
+-p tests.fixtures.users
+-p tests.fixtures.app_config
+-p tests.fixtures.vocabularies.affiliations
+-p tests.fixtures.vocabularies.codemeta
+-p tests.fixtures.vocabularies.community_types
+-p tests.fixtures.vocabularies.date_types
+-p tests.fixtures.vocabularies.descriptions
+-p tests.fixtures.vocabularies.funding_and_awards
+-p tests.fixtures.vocabularies.languages
+-p tests.fixtures.vocabularies.licenses
+-p tests.fixtures.vocabularies.relation_types
+-p tests.fixtures.vocabularies.removal_reasons
+-p tests.fixtures.vocabularies.resource_types
+-p tests.fixtures.vocabularies.roles
+-p tests.fixtures.vocabularies.subjects
+-p tests.fixtures.vocabularies.title_types
+-p tests.fixtures.bootstrap
+-p tests.fixtures.app
+-p tests.fixtures.cli
+-p tests.fixtures.communities
+-p tests.fixtures.community_events
+-p tests.fixtures.files
+-p tests.fixtures.fixtures
+-p tests.fixtures.indexer_queues
+-p tests.fixtures.records
+-p tests.fixtures.roles
+-p tests.fixtures.search
+-p tests.fixtures.search_provisioning
+-p tests.fixtures.uow
+-p tests.pytest_plugins.pytest_live_status
 """
 ini_options.isort_show_files = true
 ini_options.log_cli_level = "DEBUG"
 ini_options.norecursedirs = []
-ini_options.plugins = [
-  "tests.fixtures.app",
-  "tests.fixtures.app_config",
-  "tests.fixtures.celery",
-  "tests.fixtures.communities",
-  "tests.fixtures.metadata_fields",
-  "tests.fixtures.custom_fields",
-  "tests.fixtures.identifiers",
-  "tests.fixtures.indexer_queues",
-  "tests.fixtures.records",
-  "tests.fixtures.saml",
-  "tests.fixtures.stats",
-  "tests.fixtures.users",
-  "tests.fixtures.vocabularies.affiliations",
-  "tests.fixtures.vocabularies.community_types",
-  "tests.fixtures.vocabularies.date_types",
-  "tests.fixtures.vocabularies.descriptions",
-  "tests.fixtures.vocabularies.languages",
-  "tests.fixtures.vocabularies.licenses",
-  "tests.fixtures.vocabularies.resource_types",
-  "tests.fixtures.vocabularies.roles",
-  "tests.fixtures.vocabularies.subjects",
-]
 ini_options.testpaths = ["tests", "invenio_record_importer_kcworks"]
 
 [tool.coverage]
 run.omit = []
 
 [tool.bumpversion]
-current_version = "1.3.0"
+current_version = "1.3.1"
 parse = "(?P<major>\\d+)\\.(?P<minor>\\d+)\\.(?P<patch>\\d+)"
 serialize = ["{major}.{minor}.{patch}"]
 search = "{current_version}"

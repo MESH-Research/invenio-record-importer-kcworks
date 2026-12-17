@@ -1,6 +1,10 @@
 # Changelog
 
-## 1.2.3 (2026-12-16)
+## 1.3.1 (2026-12-17)
+
+- **Test config**: Update pytest fixture registration.
+
+## 1.3.0 (2026-12-16)
 
 - **Draft-only import**: Add a `publish` flag (default `True`). When `False`,
   the loader still creates/updates the draft and uploads files, but skips
