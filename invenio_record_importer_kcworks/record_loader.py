@@ -21,6 +21,7 @@ from uuid import UUID
 import arrow
 import jsonlines
 from flask import current_app as app
+from flask_principal import Identity
 from invenio_access.permissions import system_identity
 from invenio_db import db
 from invenio_drafts_resources.resources.records.errors import DraftNotCreatedError
@@ -137,12 +138,18 @@ class RecordLoader:
         views_field: str = "",
         downloads_field: str = "",
         persist_status_logs: bool = True,
+        importer_identity: Identity | None = None,
     ):
         """Initialize the instance.
 
         Set `persist_status_logs=False` for API imports that return the
         report in the response and should not write created/failed JSONL
         status files under `RECORD_IMPORTER_LOGS_LOCATION`.
+
+        `importer_identity` is used only to evaluate community
+        `include_directly` when `review_required` is false. Community
+        mutations still run as `system_identity`. CLI imports omit it and
+        the policy check treats the caller as system.
 
         Raises:
             ValueError: Raised when the operation fails.
@@ -153,6 +160,7 @@ class RecordLoader:
             sourceid_schemes = ["import-recid", ""]
         self.user_id = user_id
         self.community_id = community_id
+        self.importer_identity = importer_identity
         self.import_identifier = community_id or user_id
         self.persist_status_logs = persist_status_logs
         self.metadata_overrides_folder = Path(
@@ -349,6 +357,8 @@ class RecordLoader:
         strict_validation: bool = True,
         notify_record_owners: bool = False,
         clean_filenames: bool = True,
+        publish: bool = True,
+        review_required: bool = False,
     ) -> LoaderResult:
         """Create an invenio record with file uploads, ownership, communities.
 
@@ -410,6 +420,18 @@ class RecordLoader:
                 Defaults to True.
             clean_filenames : bool
                 If True, sanitize filenames before uploading. Defaults to True.
+            publish : bool
+                If True (default), submit the draft to the primary community
+                (and, when the record is published, group collections). If
+                False, leave the record as an unpublished draft with no
+                community connection: skip community submission, inclusion,
+                and group-collection attach. The import community is still
+                required for permissions and import identity.
+            review_required : bool
+                Ignored when `publish` is False. When True, submit a
+                community-submission and leave it unaccepted. When False
+                (default), accept only if the importing identity has
+                `include_directly` for the community.
 
         Returns:
             LoaderResult
@@ -576,42 +598,67 @@ class RecordLoader:
                 f"{pformat(result.record_created['record_data'])}"
             )
 
-            # Attach the record to the communities
-            result.community_review_result = (
-                CommunitiesHelper().publish_record_to_community(
-                    draft_id,
-                    community_id=result.primary_community["id"],
+            if publish:
+                communities = CommunitiesHelper()
+                accept_submission = (not review_required) and (
+                    communities.caller_can_include_directly(
+                        result.primary_community["id"],
+                        self.importer_identity or system_identity,
+                    )
                 )
-            )
-            # Publishing the record happens during community acceptance
-            # If the record already belongs to the community...
-            # - if the record has no changes, we do nothing
-            # - if the metadata was not changed, but there are new files, we
-            #   create and publish a new draft of the record with the new files
-            # - if the metadata and/or files were changed, a new draft of the
-            #   record should already exist and we publish that
-            if result.community_review_result["status"] == "already_published":
-                files_uploaded = any(
-                    f.get("status") != "skipped" for f in result.uploaded_files.values()
+                # Attach the record to the communities
+                result.community_review_result = (
+                    communities.publish_record_to_community(
+                        draft_id,
+                        community_id=result.primary_community["id"],
+                        accept=accept_submission,
+                    )
                 )
-                metadata_updated = result.status in [
-                    "updated_published",
-                    "updated_draft",
-                ]
-                if files_uploaded or metadata_updated:
-                    app.logger.info("    publishing new draft record version...")
-                    try:
-                        check_rec = records_service.read_draft(
+                # Publishing the record happens during community acceptance
+                # If the record already belongs to the community...
+                # - if the record has no changes, we do nothing
+                # - if the metadata was not changed, but there are new files, we
+                #   create and publish a new draft of the record with the new files
+                # - if the metadata and/or files were changed, a new draft of the
+                #   record should already exist and we publish that
+                if result.community_review_result["status"] == "already_published":
+                    files_uploaded = any(
+                        f.get("status") != "skipped"
+                        for f in result.uploaded_files.values()
+                    )
+                    metadata_updated = result.status in [
+                        "updated_published",
+                        "updated_draft",
+                    ]
+                    if files_uploaded or metadata_updated:
+                        app.logger.info("    publishing new draft record version...")
+                        try:
+                            check_rec = records_service.read_draft(
+                                system_identity, id_=draft_id
+                            )._record
+                            print(check_rec.files.bucket)
+                            print(check_rec.files.entries)
+                        except Exception:
+                            # edit method creates a new draft of the published
+                            # record if one doesn't already exist
+                            records_service.edit(system_identity, id_=draft_id)
+                        published = records_service.publish(
                             system_identity, id_=draft_id
-                        )._record
-                        print(check_rec.files.bucket)
-                        print(check_rec.files.entries)
-                    except Exception:
-                        # edit method creates a new draft of the published record
-                        # if one doesn't already exist
-                        records_service.edit(system_identity, id_=draft_id)
-                    publish = records_service.publish(system_identity, id_=draft_id)
-                    assert publish.data["status"] == "published"
+                        )
+                        assert published.data["status"] == "published"
+            else:
+                app.logger.info(
+                    "    leaving record as unpublished draft "
+                    "(skipping community submission and publish)..."
+                )
+                result.community_review_result = {"status": "left_as_draft"}
+
+            left_in_review = (
+                publish
+                and (result.community_review_result or {}).get("status")
+                == "submitted"
+            )
+            published_path = publish and not left_in_review
 
             self._override_created_timestamp(
                 draft_id, result.submitted["created_timestamp_override"]
@@ -629,30 +676,40 @@ class RecordLoader:
                 notify_record_owners=notify_record_owners,
             )
 
-            # Add the record to the appropriate group collections
-            result.added_to_collections = (
-                CommunitiesHelper().add_record_to_group_collections(
-                    result.record_created["record_data"],
-                    record_source=user_system,
+            if published_path:
+                # Add the record to the appropriate group collections
+                result.added_to_collections = (
+                    CommunitiesHelper().add_record_to_group_collections(
+                        result.record_created["record_data"],
+                        record_source=user_system,
+                    )
                 )
-            )
 
-            created_timestamp_override = result.submitted["created_timestamp_override"]
-            if created_timestamp_override and RecordsHelper._validate_timestamp(
-                created_timestamp_override
-            ):
-                update_community_events_created_date(
-                    record_id=draft_id,
-                    new_created_date=created_timestamp_override,
-                )
+                created_timestamp_override = result.submitted[
+                    "created_timestamp_override"
+                ]
+                if created_timestamp_override and RecordsHelper._validate_timestamp(
+                    created_timestamp_override
+                ):
+                    update_community_events_created_date(
+                        record_id=draft_id,
+                        new_created_date=created_timestamp_override,
+                    )
 
             # Retrieve final metadata record
-            final_metadata_record = records_service.read(system_identity, id_=draft_id)
+            if published_path:
+                final_metadata_record = records_service.read(
+                    system_identity, id_=draft_id
+                )
+            else:
+                final_metadata_record = records_service.read_draft(
+                    system_identity, id_=draft_id
+                )
             result.record_created["record_data"] = final_metadata_record.to_dict()
 
             # Create fictional usage events to generate correct usage stats
             # FIXME: Change the stats fields or make them configurable
-            if self.views_field or self.downloads_field:
+            if published_path and (self.views_field or self.downloads_field):
                 StatsFabricator().create_stats_events(
                     draft_id,
                     downloads_field=self.downloads_field,
@@ -1428,10 +1485,11 @@ class RecordLoader:
         stop_on_error: bool = False,
         files: list[FileData] | None = None,
         metadata: list[dict] | None = None,
-        review_required: bool = True,
+        review_required: bool = False,
         strict_validation: bool = True,
         all_or_none: bool = True,
         notify_record_owners: bool = True,
+        publish: bool = True,
     ) -> APIResponsePayload:
         """Create new InvenioRDM records and upload files for serialized deposits.
 
@@ -1467,14 +1525,19 @@ class RecordLoader:
             files (list[dict]): the list of files to upload
             metadata (list[dict]): the list of metadata objects for the records
                 to load
-            review_required (bool): whether to require review of the records
-                before they are published
+            review_required (bool): when True, submit community review and
+                leave the draft unaccepted. When False (default), accept only
+                if the importing identity has `include_directly`. Ignored when
+                `publish` is False.
             strict_validation (bool): whether to strictly validate the records
                 against the InvenioRDM metadata schema
             all_or_none (bool): whether to stop the loading process if an
                 error is encountered
             notify_record_owners (bool): whether to notify the owners of the records
                 by email when their records are created
+            publish (bool): when True (default), publish each draft and attach
+                it to the community. When False, leave records as unpublished
+                drafts and skip community submission/inclusion.
 
             files (list[dict]): the list of files to upload
             metadata (list[dict]): the list of metadata objects for the records
@@ -1520,6 +1583,7 @@ class RecordLoader:
             "strict_validation": strict_validation,
             "all_or_none": all_or_none,
             "notify_record_owners": notify_record_owners,
+            "publish": publish,
         }
 
         # Directory sanitize is CLI/disk-only. API imports pass `metadata`
@@ -1594,6 +1658,8 @@ class RecordLoader:
                         strict_validation=flags["strict_validation"],
                         notify_record_owners=flags["notify_record_owners"],
                         clean_filenames=flags["clean_filenames"],
+                        publish=flags["publish"],
+                        review_required=flags["review_required"],
                     )
                 # FIXME: This is a hack to handle StaleDataError which
                 # is consistently resolved on a second attempt -- seems
@@ -1609,6 +1675,8 @@ class RecordLoader:
                         overrides=overrides,
                         strict_validation=flags["strict_validation"],
                         notify_record_owners=flags["notify_record_owners"],
+                        publish=flags["publish"],
+                        review_required=flags["review_required"],
                     )
                 if result.status in [
                     "new_record",

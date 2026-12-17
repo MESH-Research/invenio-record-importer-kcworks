@@ -59,14 +59,19 @@ class TestAPIJArticleHiddenOwner(TestAPIJArticle):
     """Import succeeds when the submitting owner's membership is hidden.
 
     Member Visibility (`visible=False`) must not affect import permissions;
-    only the community role matters. The submitter remains a community
-    `owner` after import.
+    only the community role matters. Closed review policy leaves the draft
+    submitted: RDM `include_directly` is disabled for closed communities.
+    The submitter remains a community `owner` after import.
     """
 
     @property
     def community_access_override(self):  # noqa: D102
         # Closed review policy requires an owner to import.
         return {"review_policy": "closed", "record_policy": "closed"}
+
+    @property
+    def expect_published(self):  # noqa: D102
+        return False
 
     def make_submitter(self, user_factory, community_id):
         """Use a separate owner whose membership is not publicly listed.

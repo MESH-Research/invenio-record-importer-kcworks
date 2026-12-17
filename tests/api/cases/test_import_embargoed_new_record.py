@@ -63,7 +63,10 @@ def run_import(
     file_path = test_sample_files_folder / FILE_KEY
 
     def _run(
-        access: dict | None, metadata_updates: dict | None = None
+        access: dict | None,
+        metadata_updates: dict | None = None,
+        publish: bool = True,
+        review_required: bool = False,
     ) -> APIResponsePayload:
         test_metadata = record_metadata(
             metadata_in=sample_metadata_thesis_pdf,
@@ -115,10 +118,11 @@ def run_import(
                 files=[upload],
                 metadata=[test_metadata.metadata_in],
                 no_updates=False,
-                review_required=True,
+                review_required=review_required,
                 strict_validation=True,
                 all_or_none=False,
                 notify_record_owners=False,
+                publish=publish,
             )
         finally:
             upload.stream.close()
@@ -198,3 +202,35 @@ def test_import_restricted_record_publishes_then_includes(run_import):
     assert record["parent"]["communities"]["ids"]
     assert record["pids"]["doi"]["identifier"] == EXTERNAL_DOI
     assert record["pids"]["doi"]["provider"] == "external"
+
+
+def test_import_publish_false_leaves_unpublished_draft(run_import):
+    """`publish=False` creates a draft and skips community publish/include."""
+    response = run_import(None, publish=False)
+
+    assert response.errors == []
+    assert len(response.imported_records) == 1
+    record_id = response.imported_records[0]["record_id"]
+    draft = records_service.read_draft(system_identity, id_=record_id).to_dict()
+    assert draft["is_draft"] is True
+    assert draft["is_published"] is False
+    assert draft["status"] in ["draft", "draft_with_review"]
+    assert not (draft.get("parent", {}).get("communities") or {}).get("ids")
+    assert not (draft.get("parent") or {}).get("review")
+    assert draft["files"]["enabled"] is True
+    assert FILE_KEY in (draft.get("files", {}).get("entries") or {})
+
+
+def test_import_review_required_leaves_submitted_draft(run_import):
+    """`review_required=True` submits community review and does not accept."""
+    response = run_import(None, review_required=True)
+
+    assert response.errors == []
+    assert len(response.imported_records) == 1
+    record_id = response.imported_records[0]["record_id"]
+    draft = records_service.read_draft(system_identity, id_=record_id).to_dict()
+    assert draft["is_draft"] is True
+    assert draft["is_published"] is False
+    assert draft["status"] == "draft_with_review"
+    assert (draft.get("parent") or {}).get("review")
+    assert not (draft.get("parent", {}).get("communities") or {}).get("ids")

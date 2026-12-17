@@ -17,6 +17,7 @@ from invenio_communities.communities.services.results import CommunityItem
 from invenio_communities.errors import CommunityDeletedError
 from invenio_communities.members.records.api import Member
 from invenio_communities.proxies import current_communities
+from invenio_communities.utils import load_community_needs
 from invenio_drafts_resources.resources.records.errors import DraftNotCreatedError
 from invenio_notifications.services.uow import NotificationOp
 from invenio_pidstore.errors import PIDDoesNotExistError, PIDUnregistered
@@ -510,28 +511,44 @@ class CommunitiesHelper:
         """
         return ReviewsHelper().clear_draft_review(draft_id, uow=uow)
 
-    def _create_and_accept_submission_request(
-        self, draft_id: str, community_id: str, uow
-    ) -> dict:
-        """Create, submit, and accept a community-submission request.
+    def caller_can_include_directly(self, community_id: str, identity) -> bool:
+        """Return whether `identity` may include a record without review.
 
-        Creates a 'community-submission' request for an unpublished record
-        (record will be published at acceptance). Handles status checks and
-        retries as needed.
+        CLI imports omit a caller identity and pass `system_identity`, which
+        is treated as allowed so CLI imports still publish. Other identities
+        are checked against the community `include_directly` permission.
 
-        Parameters:
-            draft_id: The ID of the draft record
-            community_id: The ID of the community
-            uow: The unit of work to use
+        Args:
+            community_id: Community UUID.
+            identity: Importing user's identity, or `system_identity`.
 
         Returns:
-            dict: The accepted request dict
+            True if the request may be accepted automatically.
+        """
+        if identity is system_identity:
+            return True
+        load_community_needs(identity)
+        community = current_communities.service.read(
+            system_identity, id_=community_id
+        )._record
+        permission = current_communities.service.config.permission_policy_cls(
+            "include_directly",
+            community_id=str(community_id),
+            record=community,
+        )
+        return bool(permission.allows(identity))
 
-        Raises:
-            MissingParentMetadataError: If there's a StaleDataError related to
-                missing parent metadata
+    def _create_and_submit_submission_request(
+        self, draft_id: str, community_id: str
+    ):
+        """Create and submit a community-submission without accepting it.
 
-            StaleDataError: Raised when the operation fails.
+        Args:
+            draft_id: Draft record id.
+            community_id: Community UUID.
+
+        Returns:
+            The submitted request item.
         """
         review_body = {
             "receiver": {"community": f"{community_id}"},
@@ -564,6 +581,34 @@ class CommunitiesHelper:
                 submitted_request.id,
                 "submit",
             )
+        return submitted_request
+
+    def _create_and_accept_submission_request(
+        self, draft_id: str, community_id: str, uow
+    ) -> dict:
+        """Create, submit, and accept a community-submission request.
+
+        Creates a 'community-submission' request for an unpublished record
+        (record will be published at acceptance). Handles status checks and
+        retries as needed.
+
+        Parameters:
+            draft_id: The ID of the draft record
+            community_id: The ID of the community
+            uow: The unit of work to use
+
+        Returns:
+            dict: The accepted request dict
+
+        Raises:
+            MissingParentMetadataError: If there's a StaleDataError related to
+                missing parent metadata
+
+            StaleDataError: Raised when the operation fails.
+        """
+        submitted_request = self._create_and_submit_submission_request(
+            draft_id, community_id
+        )
 
         if submitted_request.data["status"] != "accepted":
             try:
@@ -593,6 +638,7 @@ class CommunitiesHelper:
         draft_id: str,
         community_id: str,
         uow=None,
+        accept: bool = True,
     ) -> dict:
         """Publish a draft record to a community.
 
@@ -603,13 +649,19 @@ class CommunitiesHelper:
         a community-submission review is created and accepted (or an existing
         review is continued).
 
+        When `accept` is False, the community-submission is left submitted
+        and the draft stays unpublished. Restricted records also stay in
+        review instead of the publish-then-include path.
+
         Params:
             draft_id (str): the id of the draft record
             community_id (str): the id of the community to publish the record
                                 to (must be a UUID, not the community's slug)
+            accept (bool): if True (default), accept the request. If False,
+                leave it submitted.
 
         Returns:
-            dict: the result of the review acceptance action
+            dict: the result of the review acceptance or submission action
 
         Raises:
             PublicationValidationError: Raised when the operation fails.
@@ -622,6 +674,31 @@ class CommunitiesHelper:
                 " published to it)..."
             )
             return {"status": "already_published"}
+
+        if record and record.get("status") not in ["draft", "draft_with_review"]:
+            review_result, _ = self.add_published_record_to_community(
+                draft_id, community_id, uow=uow, accept=accept
+            )
+            return review_result  # type: ignore[return-value]
+
+        if not accept:
+            app.logger.info(
+                "    submitting the record for community review "
+                "without accepting..."
+            )
+            self._handle_existing_review_request(draft_id, uow)
+            try:
+                submitted = self._create_and_submit_submission_request(
+                    draft_id, community_id
+                )
+            except (ValidationError, ValidationErrorWithMessageAsList) as e:
+                app.logger.error(
+                    f"    failed to validate record for review: {e.messages}"
+                )
+                raise PublicationValidationError(
+                    normalize_validation_errors(e.messages)
+                ) from None
+            return submitted.to_dict()  # type: ignore[no-any-return]
 
         # Restricted records: publish first, then community-inclusion.
         # Community-submission cannot register a DataCite DOI while
@@ -652,7 +729,7 @@ class CommunitiesHelper:
             app.logger.debug("   record is already published")
             # add_published_record_to_community always returns a tuple (result, uow)
             review_accepted, _ = self.add_published_record_to_community(
-                draft_id, community_id, uow=uow
+                draft_id, community_id, uow=uow, accept=accept
             )
             return review_accepted  # type:ignore
 
@@ -663,6 +740,7 @@ class CommunitiesHelper:
         community_id: str,
         suppress_notifications: bool = True,
         require_review: bool = False,
+        accept: bool = True,
         uow: UnitOfWork | None = None,
     ) -> tuple[dict, UnitOfWork | None]:
         """Add a published record to a particular community.
@@ -686,6 +764,8 @@ class CommunitiesHelper:
             require_review (bool): if True, create a request that
                 requires review (stays open).
                 If False (default), the request is auto-accepted if permissions allow.
+            accept (bool): if False, do not include the record even when the
+                request is still open. Defaults to True.
             uow (UnitOfWork, optional): the unit of work to use. If not
                 provided, one will be created.
 
@@ -717,7 +797,14 @@ class CommunitiesHelper:
         requests, errors = record_communities.add(
             system_identity,
             draft_id,
-            {"communities": [{"id": community_id, "require_review": require_review}]},
+            {
+                "communities": [
+                    {
+                        "id": community_id,
+                        "require_review": require_review or not accept,
+                    }
+                ]
+            },
             uow=uow,
         )
         submitted_request = requests[0] if requests else None
@@ -772,7 +859,7 @@ class CommunitiesHelper:
 
         # Accept the 'community-inclusion' request if it's not already
         # accepted
-        if request_obj["status"] != "accepted":
+        if accept and request_obj["status"] != "accepted":
             community_inclusion = current_rdm_records.community_inclusion_service
             try:
                 review_accepted = community_inclusion.include(
@@ -788,8 +875,8 @@ class CommunitiesHelper:
                     system_identity, community, request_obj, uow
                 )
         else:
-            # Request is already accepted, get service result to align
-            # type with the return value of the include method
+            # Request is already accepted, or the caller asked to leave it
+            # submitted. Read it to align type with the include result.
             review_accepted = current_requests_service.read(system_identity, request_id)
 
         # Suppress email notifications by stripping NotificationOp instances from uow

@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.3 (2026-12-16)
+
+- **Draft-only import**: Add a `publish` flag (default `True`). When `False`,
+  the loader still creates/updates the draft and uploads files, but skips
+  community submission/inclusion, group-collection attach, publish, and
+  published-record stats events.
+- **Review-required import**: Honor `review_required` (default now `False`).
+  When `True`, submit a community-submission and leave the draft unaccepted.
+  When `False`, accept only if the importing user has `include_directly`.
+  Community mutations still run as `system_identity`.
+
 ## 1.2.2 (2026-12-15)
 
 - **Restricted record import**: Allow importing records with

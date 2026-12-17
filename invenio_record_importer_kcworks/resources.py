@@ -313,7 +313,9 @@ class RecordImporterResource(Resource):
           Requesting the key "files" will return only the first value in the
           dictionary.
         - metadata(dict): The metadata to attach to the records.
-        - review_required(bool): Whether to require review of the records.
+        - review_required(bool): When True, submit community review and leave
+          the draft unaccepted. When False (default), accept only if the
+          importing user has `include_directly`. Ignored when publish is False.
         - strict_validation(bool): Whether to strictly validate the records.
         - all_or_none(bool): Abort on first failure and roll back earlier
           successes where safe (new creates; edit drafts this import opened
@@ -323,6 +325,9 @@ class RecordImporterResource(Resource):
           identified as record owners.
         - no_updates(bool): When True, refuse to update existing matched records
           whose metadata differs. Default False (updates allowed).
+        - publish(bool): When True (default), submit each draft to the
+          community. Acceptance depends on `review_required`. When False,
+          leave records as unpublished drafts with no community connection.
         - id_scheme(str): Primary source identifier scheme for dedupe.
         - alternate_id_scheme(str): Optional secondary source identifier scheme.
 
@@ -356,7 +361,7 @@ class RecordImporterResource(Resource):
             "alternate_id_scheme", ""
         )
         review_required = bool_from_string(
-            resource_requestctx.data["form"].get("review_required", True)
+            resource_requestctx.data["form"].get("review_required", False)
         )
         strict_validation = bool_from_string(
             resource_requestctx.data["form"].get("strict_validation", True)
@@ -369,6 +374,9 @@ class RecordImporterResource(Resource):
         )
         no_updates = bool_from_string(
             resource_requestctx.data["form"].get("no_updates", False)
+        )
+        publish = bool_from_string(
+            resource_requestctx.data["form"].get("publish", True)
         )
 
         processed_files = []
@@ -405,6 +413,7 @@ class RecordImporterResource(Resource):
             all_or_none=all_or_none,
             no_updates=no_updates,
             notify_record_owners=notify_record_owners,
+            publish=publish,
         )
         app.logger.debug(f"in resource import_result: {import_result.get('status')}")
         if import_result.get("status") == "success":

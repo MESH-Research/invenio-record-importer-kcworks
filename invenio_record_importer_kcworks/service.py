@@ -26,11 +26,12 @@ class RecordImporterService(Service):
         community_id: str = "",
         id_scheme: str = "import-recid",
         alternate_id_scheme: str = "",
-        review_required: bool = True,
+        review_required: bool = False,
         strict_validation: bool = True,
         all_or_none: bool = True,
         no_updates: bool = False,
         notify_record_owners: bool = True,
+        publish: bool = True,
         views_field: str = "",
         downloads_field: str = "",
     ) -> dict:
@@ -60,9 +61,10 @@ class RecordImporterService(Service):
             An optional alternate identifier scheme to use for the records. Defaults
             to an empty string.
         review_required : bool
-            If provided, overrides the collection's review policy. Only applied if
-            the request is made by the collection's owner or a user with the
-            `manager` role.
+            When `True`, submit a community-submission and leave the draft
+            unaccepted. When `False` (default), accept only if the importing
+            user has `include_directly` for the community. Ignored when
+            `publish` is `False`.
         strict_validation : bool
             Whether to strictly validate each records and only create a record if
             any of the provided metadata fields are not valid. If `False`, the
@@ -79,6 +81,11 @@ class RecordImporterService(Service):
         notify_record_owners : bool
             Whether to notify the owners of the records of the work's creation.
             Defaults to `True`.
+        publish : bool
+            When `True` (default), submit each draft to the community.
+            Whether that submission is accepted is controlled by
+            `review_required`. When `False`, leave records as unpublished
+            drafts with no community connection.
         views_field : str
             The field to use for the views count. Defaults to ""
         downloads_field : str
@@ -134,6 +141,7 @@ class RecordImporterService(Service):
             community_id=resolved_community_id,
             views_field=views_field,
             downloads_field=downloads_field,
+            importer_identity=identity,
             sourceid_schemes=[id_scheme, alternate_id_scheme],
             # API imports return the report in the response; do not require
             # a writable RECORD_IMPORTER_LOGS_LOCATION on the API host.
@@ -146,6 +154,7 @@ class RecordImporterService(Service):
             strict_validation=strict_validation,
             all_or_none=all_or_none,
             notify_record_owners=notify_record_owners,
+            publish=publish,
         )
 
         return import_result.model_dump()

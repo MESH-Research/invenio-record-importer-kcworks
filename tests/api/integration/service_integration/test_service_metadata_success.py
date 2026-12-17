@@ -54,6 +54,11 @@ class ServiceTest:
     def community_access_override(self):  # noqa: D102
         return {}
 
+    @property
+    def expect_published(self):
+        """Whether a successful import should publish into the community."""
+        return True
+
     def make_submitter(self, user_factory, community_id):  # noqa: D102
         return None, None
 
@@ -448,13 +453,36 @@ class ServiceTest:
 
         actual_collection_id = actual.get("collection_id")
         assert actual_collection_id in [community["id"], community["slug"]]
-        assert actual_collection_id == actual_metadata.get("parent", {}).get(
-            "communities", {}
-        ).get("entries", [])[0].get("id")
 
         assert actual.get("errors") == []
 
         self._check_response_files(actual.get("files"), record_files)
+
+        if not self.expect_published:
+            record_id1 = actual_metadata.get("id")
+            draft = records_service.read_draft(
+                system_identity, id_=record_id1
+            ).to_dict()
+            assert draft["is_published"] is False
+            assert draft["status"] == "draft_with_review"
+            assert (draft.get("parent") or {}).get("review")
+            assert not (draft.get("parent", {}).get("communities") or {}).get(
+                "ids"
+            )
+            self._check_owners(
+                draft,
+                expected,
+                uploader_id,
+                community["id"],
+                community["slug"],
+                mailbox,
+                mocker,
+            )
+            return
+
+        assert actual_collection_id == actual_metadata.get("parent", {}).get(
+            "communities", {}
+        ).get("entries", [])[0].get("id")
 
         # add ids and checksums from actual file entries to the expected
         # file entries to compare file entries in metadata
@@ -544,7 +572,7 @@ class ServiceTest:
                         copy.deepcopy(m.metadata_in) for m in metadata_source_objects
                     ]),
                     "id_scheme": "import-recid",
-                    "review_required": "true",
+                    "review_required": "false",
                     "strict_validation": "true",
                     "all_or_none": "true" if self.all_or_none else "false",
                     "notify_record_owners": "false",  # Will error otherwise
