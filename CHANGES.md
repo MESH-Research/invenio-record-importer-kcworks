@@ -4,6 +4,7 @@
 
 - **Importing drafts**: Fix errors when trying to change ownership on imported
   records that have been left in draft state deliberately.
+- **Security**: Ensure transitive orjson dependency is excluded.
 
 ## 1.3.1 (2026-12-17)
 

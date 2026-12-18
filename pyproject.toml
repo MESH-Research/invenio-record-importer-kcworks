@@ -88,6 +88,9 @@ entry-points."invenio_celery.tasks".invenio-record-importer-kcworks = "invenio_r
 entry-points."invenio_oauth2server.scopes".records_import = "invenio_record_importer_kcworks.scopes:records_import_scope"
 
 [tool.uv]
+# Keep vulnerable upstream orjson out of the resolve; meteorjson[orjson]
+# provides an import hook for third-party `import orjson` callers.
+exclude-dependencies = ["orjson"]
 sources.invenio-communities = { path = "../invenio-communities", editable = true }
 sources.invenio-group-collections-kcworks = { path = "../invenio-group-collections-kcworks", editable = true }
 sources.invenio-rdm-records = { path = "../invenio-rdm-records", editable = true }
