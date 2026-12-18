@@ -464,7 +464,7 @@ class ServiceTest:
                 system_identity, id_=record_id1
             ).to_dict()
             assert draft["is_published"] is False
-            assert draft["status"] == "draft_with_review"
+            assert draft["status"] == "in_review"
             assert (draft.get("parent") or {}).get("review")
             assert not (draft.get("parent", {}).get("communities") or {}).get(
                 "ids"

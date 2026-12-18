@@ -90,7 +90,16 @@ class RecordsHelper:
         """
         app.logger.debug(f"Changing ownership of record {record_id}")
 
-        record = records_service.read(id_=record_id, identity=system_identity)._record
+        is_draft = False
+        try:
+            record = records_service.read(
+                id_=record_id, identity=system_identity
+            )._record
+        except PIDUnregistered:
+            is_draft = True
+            record = records_service.read_draft(
+                id_=record_id, identity=system_identity
+            )._record
 
         parent = record.parent
         # FIXME: Currently ParentAccessSchema requires a single owner
@@ -98,9 +107,19 @@ class RecordsHelper:
         parent.commit()
         db.session.commit()
 
-        if records_service.indexer:
-            records_service.indexer.index(record)
-        result = records_service.read(id_=record_id, identity=system_identity)._record
+        indexer = (
+            records_service.draft_indexer if is_draft else records_service.indexer
+        )
+        if indexer:
+            indexer.index(record)
+        if is_draft:
+            result = records_service.read_draft(
+                id_=record_id, identity=system_identity
+            )._record
+        else:
+            result = records_service.read(
+                id_=record_id, identity=system_identity
+            )._record
 
         return result.parent.access.owned_by
 
@@ -320,9 +339,14 @@ class RecordsHelper:
         ):
             app.logger.info("skipping re-assigning ownership of the record ")
             app.logger.info(f"(already belongs to owner {new_owner.id})")
-            record: RDMRecord = records_service.read(
-                id_=draft_id, identity=system_identity
-            )._record
+            try:
+                record: RDMRecord = records_service.read(
+                    id_=draft_id, identity=system_identity
+                )._record
+            except PIDUnregistered:
+                record = records_service.read_draft(
+                    id_=draft_id, identity=system_identity
+                )._record
             changed_ownership = record.parent.access.owned_by
         else:
             # Change the ownership of the record

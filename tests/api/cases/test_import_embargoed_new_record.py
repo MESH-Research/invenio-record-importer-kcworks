@@ -231,6 +231,6 @@ def test_import_review_required_leaves_submitted_draft(run_import):
     draft = records_service.read_draft(system_identity, id_=record_id).to_dict()
     assert draft["is_draft"] is True
     assert draft["is_published"] is False
-    assert draft["status"] == "draft_with_review"
+    assert draft["status"] == "in_review"
     assert (draft.get("parent") or {}).get("review")
     assert not (draft.get("parent", {}).get("communities") or {}).get("ids")

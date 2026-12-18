@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.2 (2026-12-18)
+
+- **Importing drafts**: Fix errors when trying to change ownership on imported
+  records that have been left in draft state deliberately.
+
 ## 1.3.1 (2026-12-17)
 
 - **Testing**

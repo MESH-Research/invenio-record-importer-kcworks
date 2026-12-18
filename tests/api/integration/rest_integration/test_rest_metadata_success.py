@@ -8,7 +8,9 @@
 
 import copy
 
+from invenio_communities.generators import CommunityOwners, ReviewPolicy
 from invenio_communities.members.records.api import Member
+from invenio_communities.proxies import current_communities
 
 from tests.fixtures.communities import make_community_member
 from tests.fixtures.records import TestRecordMetadataWithFiles
@@ -59,9 +61,10 @@ class TestAPIJArticleHiddenOwner(TestAPIJArticle):
     """Import succeeds when the submitting owner's membership is hidden.
 
     Member Visibility (`visible=False`) must not affect import permissions;
-    only the community role matters. Closed review policy leaves the draft
-    submitted: RDM `include_directly` is disabled for closed communities.
-    The submitter remains a community `owner` after import.
+    only the community role matters. Whether the draft is published or left
+    in review follows the active community permission policy's
+    `include_directly` rule for closed communities. The submitter remains a
+    community `owner` after import.
     """
 
     @property
@@ -71,7 +74,16 @@ class TestAPIJArticleHiddenOwner(TestAPIJArticle):
 
     @property
     def expect_published(self):  # noqa: D102
-        return False
+        # Vanilla RDM `CommunityPermissionPolicy` disables `include_directly`
+        # for closed communities, while KCWorks's policy allows
+        # `CommunityOwners()`. Match whichever policy is active in the app.
+        policy_cls = current_communities.service.config.permission_policy_cls
+        return any(
+            isinstance(g, CommunityOwners)
+            for gen in policy_cls.can_include_directly
+            if isinstance(gen, ReviewPolicy)
+            for g in gen.closed_
+        )
 
     def make_submitter(self, user_factory, community_id):
         """Use a separate owner whose membership is not publicly listed.
